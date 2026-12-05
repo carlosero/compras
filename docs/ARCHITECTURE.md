@@ -1,0 +1,319 @@
+# compras · arquitectura
+
+> Decisiones técnicas de la v1. Si una cambia, se actualiza aquí en el mismo commit y se comenta en el issue.
+
+## Decisiones
+
+| Tema | Decisión | Por qué |
+|---|---|---|
+| Lenguaje | TypeScript estricto en cliente, servidor y código compartido | Un solo lenguaje; el modelo, la validación y la clasificación se comparten |
+| Cliente | React 19 + Vite 8, SPA instalable (PWA) | Respuesta inmediata y funciona sin conexión |
+| Estado del cliente | Zustand, con la lista local y una cola de cambios guardadas en `localStorage` | Cambios optimistas y tolerancia a la mala señal sin librerías de sincronización |
+| Servidor | Hono sobre Node 24 (`@hono/node-server`) | Pequeño y tipado; se prueba con `app.request()` sin levantar puertos |
+| Datos | Postgres 17 (driver `pg`) con tablas normales; PGlite en las pruebas | Base gestionada por Coolify con copias diarias; las pruebas no necesitan Docker |
+| Validación | Zod 4, compartido entre cliente, API y MCP | El mismo contrato en las tres puertas |
+| Acceso | Cuentas con correo y contraseña (`bcryptjs`) y sesiones guardadas en Postgres | Sin correos que enviar ni secretos fuera de la base |
+| MCP | `@modelcontextprotocol/server` 2.x, Streamable HTTP sin estado (`createMcpHandler`) montado en la app Hono | SDK oficial; una instancia por petición, ligada a la cuenta que llama |
+| Autorización del MCP | Servidor OAuth 2.1 propio (registro dinámico RFC 7591, PKCE S256, metadatos RFC 8414 y RFC 9728) + tokens personales | Claude en la web, el escritorio y el teléfono conecta por OAuth; Claude Code admite una cabecera |
+| PWA | `vite-plugin-pwa` (Workbox, `generateSW`), manifiesto e iconos propios | Instalable desde Chrome y abre sin conexión; el precache con hashes no se escribe a mano |
+| Clasificación | Diccionario propio (`src/shared/sections/`) + lo aprendido por lista (tabla `products`) | Predecible, con pruebas, sin IA ni terceros; funciona también sin conexión |
+| Calidad | Biome (lint y formato), Vitest, Testing Library, Playwright, axe | Pocas herramientas y rápidas |
+| Ramas | Solo `main` (trunk-based), commits pequeños por issue | Proyecto de una persona |
+| Despliegue | Dockerfile multietapa → Coolify, siempre manual (lo lanza Claude) | El dueño decide cuándo cambia producción |
+| Estilos | CSS Modules + variables de `styles/tokens.css` (colores del boceto) | Sin dependencias; claro y oscuro con `prefers-color-scheme` |
+| Rutas del cliente | wouter | Pequeño y con hooks; la app tiene cinco rutas |
+| Compilación | Vite (cliente) y tsup (servidor en un solo `dist/server/index.js`); `tsc` solo para comprobar tipos | Rápido y sin configuración extra |
+| Gestor de paquetes | npm (Node 24) | Sin instalar nada extra |
+
+En `dependencies` solo va lo que el servidor necesita en producción (Hono, `@hono/node-server`, Zod, `pg`, `bcryptjs` y el SDK de MCP). Lo del cliente lo empaqueta Vite, así que va en `devDependencies` y no entra en la imagen.
+
+## Estructura
+
+```
+src/
+  shared/          modelo, esquemas Zod, texto (parseEntry, itemKey), cuentas
+    sections/      SECTIONS, dictionary.ts, classify.ts
+  server/          index.ts (arranque), app.ts (Hono), config.ts, sql.ts, migrations.ts, security.ts, https.ts
+    domain/        list.ts, products.ts, accounts.ts, tokens.ts: la única capa que toca la base
+    routes/        auth, list, items, products, tokens, connections, oauth
+    mcp/           server.ts (herramientas), credentials.ts (token personal u OAuth), rateLimit.ts
+    oauth/         metadata.ts, clients.ts, authorize.ts, grants.ts, tokens.ts
+  client/
+    main.tsx, App.tsx, api.ts
+    routes/        Login, Register, List, Settings, Connect
+    list/          store.ts, outbox.ts (cola), sync.ts (envío y actualización), componentes de la lista
+    pwa/           registro del service worker, instalación y badge
+    ui/            Button, Dialog, Sheet, TextField, Toast, Menu…
+    styles/        tokens.css, global.css
+tests/e2e/         Playwright
+docs/              SPEC.md, ARCHITECTURE.md, boceto.html
+public/            favicon.svg e iconos de la app
+index.html         entrada del cliente para Vite
+```
+
+## Modelo
+
+```ts
+type SectionId = 'produce' | 'dairy' | 'meat' | 'aisles'
+
+// En el orden de la tienda. 'aisles' es la sección por defecto.
+const SECTIONS = [
+  { id: 'produce', label: 'Produce' },
+  { id: 'dairy', label: 'Dairy' },
+  { id: 'meat', label: 'Carnes' },
+  { id: 'aisles', label: 'Pasillos' },
+] as const
+
+interface Item {
+  id: string               // uuid; lo genera el cliente al añadir (idempotente) o el servidor
+  name: string             // 1..80, sin espacios de sobra
+  quantity: string         // 0..30, texto libre
+  section: SectionId
+  boughtAt: string | null  // ISO 8601; null = pendiente
+  createdAt: string
+  updatedAt: string
+}
+
+interface ListSnapshot {
+  revision: number         // sube con cada cambio de la lista
+  items: Item[]
+}
+```
+
+### Texto y clasificación (`src/shared`, puro y con tabla de pruebas)
+
+- `parseEntry(text)` → `{ name, quantity }[]`: separa por comas y saltos de línea; reconoce una cantidad al principio (número, decimal, fracción o «un/una/dos/tres…», con unidad opcional en español o inglés: g, kg, lb, oz, galón, litro, ml, paquete, caja, bolsa, lata, botella, docena, pack, box, bag, can, bottle, dozen…, y un «de» opcional) o un «x2» al final. El nombre queda con la primera letra en mayúscula.
+- `itemKey(name)`: minúsculas, sin acentos ni signos, espacios simples y cada palabra de más de 3 letras reducida a una raíz sencilla para que singular y plural coincidan: quitar una `s` final, luego una `e` final, y cambiar una `z` final por `c` y una `y` final por `i` («tomates» = «tomate», «limones» = «limón», «nueces» = «nuez», «berries» = «berry»). Es la clave de los duplicados, de lo aprendido, del diccionario y de las búsquedas por nombre. No tiene que ser perfecta: su tabla de pruebas manda.
+- `classify(name, learned)`: (1) lo aprendido de la lista por `itemKey`; (2) la frase completa en el diccionario; (3) la palabra núcleo: si la frase tiene «de», la primera palabra conocida («jugo de naranja» → jugo); si no, la última conocida («orange juice» → juice); (4) `aisles`. El cliente la usa para mostrar la sección al instante, también sin conexión; el servidor tiene la última palabra.
+- El diccionario (`src/shared/sections/dictionary.ts`) tiene palabras de las cuatro secciones (también las de Pasillos, para que «jugo», «salsa» o «pan» ganen como núcleo) y frases para las excepciones («crema de cacahuate» y «papas fritas» → Pasillos, «leche de almendra» → Dairy).
+
+### Reglas
+
+- El nombre es único en la lista por `itemKey`, sin importar el estado. Añadir uno que ya existe: si está pendiente, actualiza la cantidad (si trae una); si está comprado, vuelve a pendiente.
+- Cambiar la sección a mano guarda la corrección en `products` con origen `user`, que gana a `auto` hasta otra corrección.
+- Límites: ≤ 500 artículos por lista, ≤ 50 por petición, ≤ 2000 entradas en `products` por lista (al pasarse, se olvidan las `auto` más antiguas).
+- Cada cambio sube `lists.revision` en la misma transacción.
+
+### Base de datos
+
+Postgres 17. En producción, `compras-db` en Coolify; en desarrollo y en las pruebas de punta a punta, el de `compose.yaml` (puerto 5434).
+
+```sql
+CREATE TABLE users (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  email          text NOT NULL UNIQUE,           -- en minúsculas y sin espacios (CHECK)
+  password_hash  text NOT NULL,                  -- bcrypt ($2a$ o $2b$)
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  last_login_at  timestamptz
+);
+
+CREATE TABLE sessions (
+  token_hash  text PRIMARY KEY,                  -- SHA-256 del token de la cookie
+  user_id     uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  expires_at  timestamptz NOT NULL
+);
+
+CREATE TABLE lists (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL UNIQUE REFERENCES users ON DELETE CASCADE,   -- en la v1, una por cuenta
+  revision    bigint NOT NULL DEFAULT 0,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE items (
+  id          uuid PRIMARY KEY,
+  list_id     uuid NOT NULL REFERENCES lists ON DELETE CASCADE,
+  name        text NOT NULL,
+  name_key    text NOT NULL,                     -- itemKey(name)
+  quantity    text NOT NULL DEFAULT '',
+  section     text NOT NULL CHECK (section IN ('produce', 'dairy', 'meat', 'aisles')),
+  bought_at   timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (list_id, name_key)
+);
+
+CREATE TABLE products (                          -- lo que la lista ha aprendido
+  list_id         uuid NOT NULL REFERENCES lists ON DELETE CASCADE,
+  name_key        text NOT NULL,
+  name            text NOT NULL,                 -- cómo se escribió la última vez
+  section         text NOT NULL,
+  section_source  text NOT NULL CHECK (section_source IN ('auto', 'user')),
+  times_added     integer NOT NULL DEFAULT 1,
+  last_added_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (list_id, name_key)
+);
+
+CREATE TABLE personal_tokens (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id       uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  name          text NOT NULL,
+  token_hash    text NOT NULL UNIQUE,            -- SHA-256 de cpat_…
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  last_used_at  timestamptz
+);
+
+CREATE TABLE oauth_clients (
+  client_id                   text PRIMARY KEY,
+  client_name                 text,
+  redirect_uris               jsonb NOT NULL,
+  token_endpoint_auth_method  text NOT NULL,     -- none | client_secret_post | client_secret_basic
+  secret_hash                 text,              -- solo en clientes confidenciales
+  created_at                  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE oauth_codes (
+  code_hash       text PRIMARY KEY,
+  client_id       text NOT NULL REFERENCES oauth_clients ON DELETE CASCADE,
+  user_id         uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  redirect_uri    text NOT NULL,
+  code_challenge  text NOT NULL,                 -- S256
+  scope           text NOT NULL,
+  resource        text,
+  expires_at      timestamptz NOT NULL,          -- 60 s
+  used_at         timestamptz                    -- un segundo uso revoca todo lo emitido
+);
+
+CREATE TABLE oauth_tokens (
+  token_hash    text PRIMARY KEY,
+  kind          text NOT NULL CHECK (kind IN ('access', 'refresh')),
+  client_id     text NOT NULL REFERENCES oauth_clients ON DELETE CASCADE,
+  user_id       uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  scope         text NOT NULL,
+  expires_at    timestamptz NOT NULL,
+  revoked_at    timestamptz,
+  rotated_at    timestamptz,                     -- refresh ya usado: presentarlo otra vez revoca todo
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  last_used_at  timestamptz
+);
+```
+
+- `sql.ts` es la única puerta a la base: `query` (una sentencia con `$1…`), `exec`, `transaction` y `close`. En producción va sobre un `pg.Pool` (5 conexiones); en las pruebas, sobre PGlite.
+- Migraciones en `migrations.ts`: una lista de SQL que solo crece, registrada en `schema_migrations`, aplicada al arrancar en una transacción con `pg_advisory_xact_lock` (por si durante un despliegue arrancan dos contenedores). Si fallan, el servidor no arranca.
+- `pgcrypto` (para `crypt()` y `gen_salt()`) y el trigger `users_password_changed`, que borra las sesiones y revoca los tokens de una cuenta cuando cambia su `password_hash`: restablecer una contraseña desde `psql` cierra todo lo abierto. La receta va en el README.
+- Todas las consultas filtran por la lista de quien llama: lo de otra cuenta responde 404, igual que lo que no existe. Un id que no es un uuid no existe (404) sin llegar a Postgres. Los textos con el carácter NUL se rechazan (400).
+- Las sesiones caducadas, los códigos de OAuth vencidos y los tokens caducados se borran al arrancar y una vez al día.
+
+## API
+
+Todo bajo `/api`, en JSON y con `Cache-Control: no-store`.
+
+| Método | Ruta | Sesión | Qué hace |
+|---|---|---|---|
+| GET | `/api/health` | no | `{ ok, version }`; 503 con `ok: false` si la base no responde en 3 s |
+| GET | `/api/auth/session` | no | `{ authenticated, user: { email } \| null, signupOpen }` |
+| POST | `/api/auth/register` | no | `{ email, password }` → 201 con sesión y cookie (crea también su lista); 400 con `details`, 409 `email_taken`, 403 `signup_closed`, 429 |
+| POST | `/api/auth/login` | no | `{ email, password }` → sesión y cookie; 401 `wrong_credentials` (igual para un correo sin cuenta), 429 |
+| POST | `/api/auth/logout` | no | borra la sesión de la base y la cookie → 204 |
+| GET | `/api/list` | sí | `{ revision, items }` con `ETag: "<revision>"`; con `If-None-Match` igual → 304 |
+| POST | `/api/items` | sí | `{ items: [{ id?, name, quantity?, section? }] }` (1–50) → `{ revision, results: [{ item, outcome }] }`, con `outcome` = `added` · `updated` · `restored` · `unchanged`. Con el `id` de un artículo que ya no existe, lo vuelve a crear (así funciona «Deshacer») |
+| PATCH | `/api/items/:id` | sí | `{ name?, quantity?, section?, bought? }` → `{ revision, item }`; 409 `name_taken` si el nombre nuevo ya está en la lista |
+| DELETE | `/api/items/:id` | sí | 204, también si ya no existía |
+| POST | `/api/list/clear` | sí | `{ scope: 'bought' \| 'all' }` → `{ revision, removed }` |
+| GET | `/api/products` | sí | `{ products: [{ name, section, timesAdded, lastAddedAt }] }`, para sugerencias y clasificación sin conexión |
+| GET | `/api/tokens` | sí | tokens personales: `{ tokens: [{ id, name, createdAt, lastUsedAt }] }` |
+| POST | `/api/tokens` | sí | `{ name }` → 201 `{ id, name, token }` (la única vez que se ve el token) |
+| DELETE | `/api/tokens/:id` | sí | revoca → 204 |
+| GET | `/api/connections` | sí | apps conectadas por OAuth: `{ connections: [{ clientId, clientName, connectedAt, lastUsedAt }] }` |
+| DELETE | `/api/connections/:clientId` | sí | revoca los tokens de ese cliente para la cuenta → 204 |
+| GET | `/api/oauth/client` | sí | `?client_id=` → `{ clientName }` para la pantalla «Conectar» |
+| POST | `/api/oauth/authorize` | sí | la decisión de «Conectar» con los parámetros de la petición → `{ redirectTo }` |
+
+Fuera de `/api`:
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| POST | `/mcp` | servidor MCP (ver «MCP»); GET y DELETE → 405 |
+| GET | `/.well-known/oauth-protected-resource` (y `/…/mcp`) | metadatos del recurso protegido (RFC 9728) |
+| GET | `/.well-known/oauth-authorization-server` (y `/…/*`) | metadatos del servidor de autorización (RFC 8414) |
+| POST | `/oauth/register` | registro dinámico de clientes (RFC 7591) |
+| GET | `/oauth/authorize` | valida la petición y redirige a `/conectar` con los mismos parámetros (o devuelve el error) |
+| POST | `/oauth/token` | `authorization_code` y `refresh_token` (`application/x-www-form-urlencoded`) |
+
+En producción, el servidor sirve también `dist/client`, con *fallback* a `index.html` para las rutas del cliente: `/`, `/entrar`, `/registro`, `/ajustes` y `/conectar`. Sin sesión solo se ven `/entrar` y `/registro`.
+
+## MCP
+
+- `POST /mcp`, Streamable HTTP **sin estado**: en cada petición se resuelve la cuenta y se crea un `McpServer` cuyas herramientas trabajan sobre la lista de esa cuenta y nada más. Las herramientas llaman a `src/server/domain/`, igual que la API: el MCP no tiene SQL propio.
+- **Credenciales**, en este orden: `x-api-key: cpat_…` (token personal) y `Authorization: Bearer …` (`coa_…` de OAuth o `cpat_…`). Se distinguen por el prefijo. `x-api-key` va primero porque los clientes MCP gestionan `Authorization` por su cuenta y pueden pisarla.
+- Sin credencial válida → 401 con `WWW-Authenticate: Bearer resource_metadata="https://compras.carlosero.dev/.well-known/oauth-protected-resource"`. Sin esa cabecera, Claude no descubre el OAuth.
+- **Límite** por cuenta: ráfaga de 60 y 1 por segundo → 429 (en memoria: la app corre en un solo contenedor).
+- La protección contra DNS rebinding del SDK solo admite el host de `APP_URL` y `localhost`.
+- **Herramientas** (descripciones en español; `section` acepta el id o la etiqueta, sin importar mayúsculas):
+
+  | Herramienta | Entrada | Resultado |
+  |---|---|---|
+  | `list_items` | `{ section?, status?: 'pending' \| 'bought' \| 'all' }` (por defecto `pending`) | texto agrupado por sección y `{ items: [{ id, name, quantity, section, bought }] }` |
+  | `add_items` | `{ items: [{ name, quantity?, section? }] }` (1–50) | por artículo: añadido, ya estaba (y si cambió la cantidad) o vuelve a pendiente, con su sección |
+  | `mark_bought` | `{ items: string[] (1–50, nombre o id), bought?: boolean }` (por defecto `true`) | los que cambiaron, los que ya estaban así y los que no encontró |
+  | `remove_items` | `{ items: string[] }` (1–50, nombre o id) | los quitados y los que no encontró |
+  | `clear_list` | `{ scope: 'bought' \| 'all' }` | cuántos quitó |
+
+- Los nombres se buscan con `itemKey`. Si uno no aparece o coincide con varios, esa parte no se cambia y la respuesta lo dice (con los candidatos).
+- El servidor declara `instructions` con las secciones, su orden y ejemplos, para que el modelo elija bien la sección cuando la indica.
+- Cada cambio sube la revisión: la app abierta lo recoge en su siguiente actualización (≤ 15 s).
+
+## OAuth 2.1 (para conectar Claude)
+
+- **Emisor:** `APP_URL` (`https://compras.carlosero.dev`). El recurso protegido es `${APP_URL}/mcp`; hay un único alcance: `mcp`.
+- **Metadatos** (RFC 8414 y RFC 9728), también en sus variantes con ruta (los clientes las prueban), con CORS abierto para `GET`.
+- **Registro dinámico** (RFC 7591): clientes públicos (`none`) y confidenciales (`client_secret_post` / `client_secret_basic`). `redirect_uris` en https, o en http solo para `localhost` y `127.0.0.1`. Como mucho 10 registros por IP y hora.
+- **Autorizar:** `GET /oauth/authorize` exige `response_type=code`, un `client_id` registrado, una `redirect_uri` idéntica a una registrada y `code_challenge` con `code_challenge_method=S256` (sin `plain`); acepta `state`, `scope` y `resource` (RFC 8707: tiene que ser el del MCP). Los errores anteriores a validar la redirección se muestran en una página de error; los posteriores vuelven al cliente con `error`. Si todo está bien, redirige a `/conectar` con los mismos parámetros.
+- **Conectar** (`/conectar`, en la SPA): necesita sesión (si no, `/entrar?next=…`; `next` solo admite rutas propias). «Permitir» o «Cancelar» van por `POST /api/oauth/authorize`, que vuelve a validar todo, emite el código y responde `{ redirectTo }`; el cliente navega con `location.assign`, porque la CSP `form-action 'self'` bloquearía que un formulario redirija a otro origen.
+- **Token:** `authorization_code` verifica PKCE, `redirect_uri` y cliente; el código dura 60 s y vale una sola vez: si se presenta otra vez, se revoca todo lo emitido a ese cliente para esa cuenta. `refresh_token` rota en cada uso; presentar uno ya rotado revoca igual. Access: 1 hora; refresh: 90 días.
+- **Credenciales:** 32 bytes aleatorios en base64url con prefijo (`coc_` código, `coa_` access, `cor_` refresh, `cocs_` secreto de cliente, `cpat_` token personal); en la base solo su SHA-256. No hace falta ningún secreto en el entorno.
+- **Desconectar** (Ajustes › Apps conectadas) revoca todos los tokens de ese cliente para la cuenta.
+
+## PWA y sin conexión
+
+- **Manifiesto** (vite-plugin-pwa): `name` y `short_name` «Compras», `id` y `start_url` «/», `scope` «/», `display: standalone`, colores del tema, iconos PNG de 192, 512 y 512 *maskable* hechos a partir de `public/favicon.svg`, y `apple-touch-icon` de 180 con las metas de iOS.
+- **Service worker** (`generateSW`): precache del build y *fallback* de navegación a `index.html`, salvo `/api`, `/mcp`, `/oauth` y `/.well-known`. La API nunca se cachea en el service worker: los datos sin conexión los guarda la app.
+- **Actualizaciones:** cuando hay un service worker nuevo aparece «Nueva versión · Actualizar»; la app no se recarga sola.
+- **Lista local:** la última `ListSnapshot` y `products`, por cuenta, en `localStorage` (`compras:v1:<userId>:…`). Al abrir se pinta eso al instante y luego se pide la lista.
+- **Cola de cambios** (`outbox.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`). Se envían en orden y de una en una: al volver la conexión (`online`), al volver a la app y cada 10 s, con espera creciente hasta 60 s. Un error de red reintenta; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta esa operación y avisa.
+- **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
+- **Actualización sola:** con la app visible, `GET /api/list` con `If-None-Match` cada 15 s y al volver a la app (`visibilitychange`).
+- **Badge:** si existe `navigator.setAppBadge`, el icono de la app instalada muestra cuántos artículos faltan.
+
+## Seguridad
+
+- **Cuentas**: el usuario es el correo, validado (`shared/account.ts`, el mismo en cliente y servidor) y guardado en minúsculas. No se envía ningún correo ni hay recuperación de contraseña: el dueño la cambia en la base con `crypt()` (ver README), y eso cierra las sesiones de esa cuenta.
+- **Contraseñas**: de 10 a 72 caracteres (72 bytes es el límite de bcrypt), bcrypt con coste 12 (`bcryptjs`, sin módulos nativos). Si el correo no tiene cuenta, se compara igual contra un hash de relleno, para que el tiempo de respuesta no delate qué correos existen.
+- **Sesión**: un token aleatorio de 32 bytes en la cookie `compras_session` (`HttpOnly`, `Secure` en producción, `SameSite=Lax`); en la base solo su SHA-256. Dura 30 días y se renueva sola (como mucho una vez al día) mientras se usa.
+- **Registro**: abierto salvo con `COMPRAS_SIGNUP=closed`. Como mucho 3 cuentas nuevas por IP y hora.
+- **Intentos**: en memoria, por IP (`CF-Connecting-IP` si existe; si no, la dirección del socket) y por cuenta: 5 fallos en 15 min bloquean esa IP 15 min y 10 fallos en 15 min bloquean esa cuenta 15 min. Responde 429 con `Retry-After`.
+- **CSRF**: bajo `/api`, los métodos que cambian datos exigen `Content-Type: application/json` y, si llega `Origin`, que su host coincida con `Host`. `/mcp` y `/oauth/*` no usan cookies (credenciales en cabecera o PKCE), así que esta regla no se les aplica.
+- **Cabeceras**: CSP `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow` y `robots.txt` con `Disallow: /`.
+- **HTTPS**: Cloudflare pone el certificado y llega al origen por HTTP. Si la cabecera `CF-Visitor` indica `http`, la app redirige (301) a `https`. HSTS solo cuando la petición llegó por https.
+- Cuerpo máximo: 256 KB. Nada de secretos, tokens ni correos en los logs.
+
+## Despliegue
+
+- **Coolify** (autoalojado), build pack Dockerfile, puerto 3000, sin volúmenes: todo vive en Postgres. El health check es el `HEALTHCHECK` del Dockerfile contra `GET /api/health`, que también comprueba la base: si la versión nueva no llega a Postgres, Coolify mantiene la anterior.
+- **Dominio**: `compras.carlosero.dev`, detrás de Cloudflare en modo proxy (Cloudflare pone el HTTPS y llega al origen por HTTP). Por eso en Coolify el dominio va como `http://compras.carlosero.dev`.
+- **Fuente**: este repo público por HTTPS (`https://github.com/carlosero/compras`, rama `main`), sin deploy key ni GitHub App.
+- **Despliegues**: nunca automáticos (no hay webhook). Los lanza Claude con el MCP de Coolify, siguiendo la skill `despliega`, cuando el dueño lo pide y cuando el ciclo «trabaja» cierra un issue.
+- **Base**: `compras-db`, Postgres 17 (`postgres:17-alpine`) privada, base `compras`. La app la recibe en `DATABASE_URL` (la «Postgres URL (internal)» de la base), que pone el dueño en Coolify. Copia diaria con `pg_dump`; se guardan 14.
+- **Imagen**: `node:24-bookworm-slim` multietapa, usuario sin privilegios, `NODE_ENV=production`. Sin módulos nativos, así que no necesita herramientas de compilación.
+- Los identificadores de Coolify y los datos del servidor no están en este repo, que es público: viven en `CLAUDE.local.md`, en la máquina del dueño.
+- **Verificación en producción**: sin sesión (salud, https, cabeceras, 401 en la API y en `/mcp`, metadatos de OAuth, manifiesto y páginas de entrada). Lo que necesita sesión se prueba en local.
+
+## Variables de entorno
+
+| Variable | Para qué | Desarrollo | Producción |
+|---|---|---|---|
+| `DATABASE_URL` | conexión a Postgres (obligatoria: sin ella el servidor no arranca) | la de `compose.yaml` (`.env.example`) | la URL interna de `compras-db`; la pone el dueño en Coolify |
+| `APP_URL` | dirección pública: emisor de OAuth y dirección del MCP | `http://localhost:5173` | `https://compras.carlosero.dev` (ya puesta en Coolify) |
+| `COMPRAS_SIGNUP` | `closed` cierra el registro de cuentas nuevas | abierto | abierto (el dueño puede cerrarlo) |
+| `COMPRAS_DEV_EMAIL`, `COMPRAS_DEV_PASSWORD` | cuenta que se crea al arrancar si no existe | las de `.env.example` | se ignoran |
+| `PORT` | puerto HTTP | `3000` | `3000` |
+| `NODE_ENV` | modo | `development` | `production` (Dockerfile) |
+
+## Pruebas
+
+- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, esquemas) y cliente (`outbox`, fusión de la lista con la cola, búsqueda de sugerencias).
+- **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP con un cliente del SDK y el flujo OAuth completo.
+- **Componentes** (Testing Library + jsdom): solo piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo).
+- **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`), service worker, MCP, OAuth y axe.
+- `npm run check` = tipos + lint + pruebas. Tiene que pasar antes de cada commit; la CI de GitHub ejecuta lo mismo en cada push a `main`.

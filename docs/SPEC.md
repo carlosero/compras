@@ -1,0 +1,140 @@
+# compras · especificación de la v1
+
+> Definida el 2026-12-05. El avance se sigue en GitHub: milestone `v1`, issue #1 (mapa).
+> Referencia visual: [`docs/boceto.html`](boceto.html) (descárgalo y ábrelo en el navegador).
+
+## Qué es
+
+compras es una lista de compras personal. Escribes lo que hace falta («leche», «2 aguacates», «pechuga de pollo») y la lista lo ordena sola por secciones de la tienda: **Produce**, **Dairy**, **Carnes** y **Pasillos**. En la tienda vas tocando lo que ya echaste al carrito.
+
+Se instala como app desde Chrome (en el ordenador y en el teléfono), aguanta la mala señal dentro de la tienda y también se maneja hablando con Claude, a través de su servidor MCP: «añade huevos y café», «¿qué me falta de Dairy?», «ya compré la leche», «vacía la lista».
+
+Cada persona tiene su cuenta (correo y contraseña) y su lista. Vive en el servidor del dueño (Coolify), en https://compras.carlosero.dev.
+
+## Principios
+
+1. **Rápida.** Añadir es escribir y pulsar Intro; marcar es un toque. Nada se interpone entre acordarte de algo y apuntarlo.
+2. **Ordenada como la tienda.** Las secciones siguen el recorrido de la tienda, para no volver atrás por algo olvidado.
+3. **Hecha para la tienda.** Filas grandes, se usa con una mano y no falla aunque no haya señal.
+4. **Privada.** Cada cuenta ve solo su lista. Sin analítica, sin servicios de terceros, sin indexación.
+
+## Secciones
+
+| Sección | Qué va ahí | Ejemplos |
+|---|---|---|
+| **Produce** | frutas, verduras, hierbas frescas, flores y plantas | aguacate, plátano, tomate, cilantro, lechuga · avocado, banana, onion |
+| **Dairy** | leche y bebidas vegetales, yogur, quesos, mantequilla, crema y huevos | leche, yogur, queso, huevos · milk, cheese, eggs |
+| **Carnes** | res, cerdo, aves, pescado, mariscos y embutidos | pollo, carne molida, chuleta, salmón, camarón, tocino · chicken, ground beef |
+| **Pasillos** | todo lo de los estantes: despensa, bebidas, panadería, congelados, limpieza e higiene | arroz, café, pan, cereal, helado, detergente, papel de baño · rice, coffee |
+
+- La lista siempre sigue ese orden. Las secciones vacías no se muestran.
+- **Pasillos** es la sección por defecto: lo que la lista no reconoce va ahí, y moverlo es un toque.
+- En la v1 las secciones y su orden son fijos.
+
+### Clasificación automática
+
+Al añadir un artículo, compras elige su sección así:
+
+1. **Lo que ya sabe de ti.** Si ese artículo ya estuvo en tu lista, va a la sección que tenía la última vez. Si alguna vez lo cambiaste de sección a mano, tu corrección manda.
+2. **Su diccionario.** Un diccionario propio de palabras y frases en español y en inglés. No distingue mayúsculas, acentos ni plurales («Plátanos» = «platano»). En una frase decide la palabra principal: «jugo de naranja» va a Pasillos (por «jugo»), «pechuga de pollo» a Carnes y «orange juice» a Pasillos (por «juice»).
+3. **Si nada coincide**, Pasillos.
+
+Mover un artículo de sección le enseña a la lista: la próxima vez irá directo a la nueva. Todo pasa en el servidor y en el propio teléfono, sin IA ni servicios externos. Cuando Claude añade algo puede indicar la sección; si no la indica, se usa esta misma clasificación.
+
+## Artículos
+
+- **Nombre** (hasta 80 caracteres) y **cantidad** opcional (texto libre, hasta 30: «2», «1 galón», «500 g»).
+- Al escribir, una cantidad al principio o un «x2» al final se separan solos: «2 aguacates» → Aguacates · 2; «1 galón de leche» → Leche · 1 galón; «tortillas x3» → Tortillas · 3.
+- Se pueden añadir varios a la vez, separados por comas o saltos de línea: «leche, huevos, 2 aguacates».
+- **Sin duplicados.** Si añades algo que ya está pendiente, no se repite: se resalta y, si trae otra cantidad, se actualiza. Si ya estaba comprado, vuelve a pendiente.
+- **Estado:** pendiente o comprado. Lo comprado se queda tachado al final hasta que lo quitas.
+
+## Pantallas
+
+### Entrar (`/entrar`) y Crear cuenta (`/registro`)
+
+- **Entrar:** correo y contraseña, y un enlace a «Crear cuenta» (si el registro está abierto). El mismo mensaje sirve para un correo sin cuenta y para una contraseña equivocada.
+- **Crear cuenta:** correo, contraseña (al menos 10 caracteres) y repetirla. Avisa de que no hay forma de recuperarla. Al crearla, entras directamente con tu lista vacía. No se envía ningún correo. Si el registro está cerrado, lo dice y enlaza a «Entrar».
+
+### La lista (`/`)
+
+```
+┌─────────────────────────────────────┐
+│ Compras            6 por comprar  ⋯ │
+│ ┌─────────────────────────────┐  ＋ │
+│ │ Añadir… (leche, 2 aguacates)│     │
+│ └─────────────────────────────┘     │
+│ ● PRODUCE · 2                       │
+│   ○ Aguacates                 2   ⋯ │
+│   ○ Cilantro                      ⋯ │
+│ ● DAIRY · 1                         │
+│   ○ Leche               1 galón   ⋯ │
+│ ● CARNES · 1                        │
+│   ○ Pechuga de pollo              ⋯ │
+│ ● PASILLOS · 2                      │
+│   ○ Café                          ⋯ │
+│   ○ Papel de baño                 ⋯ │
+│ ▸ COMPRADO · 3     Quitar comprados │
+└─────────────────────────────────────┘
+```
+
+- **Añadir…** arriba, siempre a mano. Mientras escribes sugiere lo que ya añadiste antes (con su sección); Intro o un toque lo añade.
+- **Secciones** en orden, cada una con su color y cuántos artículos le quedan. Dentro de cada sección, por orden de llegada.
+- **Tocar una fila** la marca como comprada: se tacha y baja al grupo «Comprado», plegado al final. Tocar una comprada la devuelve a pendiente.
+- **⋯ en la fila** abre la ficha del artículo (hoja inferior en el teléfono, diálogo en el ordenador): nombre, cantidad, sección (cuatro botones) y «Borrar». Cambiar la sección enseña a la lista.
+- **Borrar** quita el artículo y muestra «Borrado · Deshacer» durante 5 segundos.
+- **Quitar comprados** borra todo lo comprado, con «Deshacer» igual que al borrar.
+- **Menú ⋯** de arriba: «Vaciar la lista» (con confirmación: borra pendientes y comprados), «Ajustes» y «Salir».
+- **Lista vacía:** invita a añadir lo primero y recuerda que también puedes pedírselo a Claude.
+- Un aviso discreto bajo la cabecera cuando hace falta: «Sin conexión · 3 cambios por enviar», «Enviando…», «Nueva versión · Actualizar».
+
+### Ajustes (`/ajustes`)
+
+- **Cuenta:** tu correo y «Salir».
+- **Instalar la app:** botón «Instalar» si el navegador ofrece la instalación; si no, los pasos (Chrome: menú ⋮ → Enviar, guardar y compartir → Instalar página como app; iPhone: Compartir → Añadir a pantalla de inicio).
+- **Conectar con Claude:** la dirección del servidor MCP, `https://compras.carlosero.dev/mcp`, con botón «Copiar», y los pasos: en Claude (web, escritorio o teléfono) → Ajustes → Conectores → Añadir conector personalizado → pegar la dirección → Conectar → «Permitir» en compras.
+- **Apps conectadas:** las que aprobaste (nombre, desde cuándo, último uso), cada una con «Desconectar».
+- **Tokens personales** (para Claude Code u otras herramientas que dejan poner una cabecera): crear uno con un nombre (se muestra una sola vez, junto al comando listo para copiar), lista con el último uso y «Revocar».
+
+### Conectar una app (`/conectar`)
+
+Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadir, marcar y borrar artículos». Botones «Permitir» y «Cancelar», y con qué cuenta entraste. Si no hay sesión, primero «Entrar» y luego vuelve aquí.
+
+## Con Claude (MCP)
+
+| Herramienta | Qué hace | Ejemplo |
+|---|---|---|
+| `list_items` | lo que hay en la lista: pendiente (por defecto), comprado o todo; entera o de una sección | «¿qué me falta?», «¿qué falta de Dairy?» |
+| `add_items` | añade uno o varios, con cantidad y sección opcionales (si no, la automática) | «añade huevos, café y 2 aguacates» |
+| `mark_bought` | marca como comprados, o los devuelve a pendientes | «ya compré la leche y el pan» |
+| `remove_items` | quita artículos concretos | «quita el cilantro» |
+| `clear_list` | quita lo comprado o vacía la lista entera | «limpia lo comprado», «vacía la lista» |
+
+- Claude se refiere a los artículos por su nombre (sin importar mayúsculas, acentos ni plurales). Si un nombre no está o es ambiguo, la herramienta no cambia nada de eso y lo dice.
+- Lo que hace Claude aparece solo en la app abierta en unos segundos.
+- Se conecta con OAuth desde Claude en la web, el escritorio y el teléfono (conector personalizado), o con un token personal desde Claude Code.
+
+## En la tienda, sin señal
+
+- La app instalada abre aunque no haya conexión y muestra la última lista que vio.
+- Marcar, añadir, editar y borrar funcionan sin conexión: los cambios esperan en el teléfono y se envían solos al volver la señal.
+- Si mientras tanto la lista cambió en otro sitio (por ejemplo, Claude añadió algo), se juntan las dos cosas; si los dos tocaron el mismo artículo, gana el último cambio.
+- Con conexión y la app a la vista, la lista se actualiza sola.
+
+## Privacidad y datos
+
+- Una cuenta por persona: el correo es el usuario y la contraseña se guarda con bcrypt. Sesiones de 30 días que se alargan mientras se usan; «Salir» la cierra.
+- No hay recuperación de contraseña ni se envían correos: si alguien la pierde, el dueño la cambia en la base (receta en el README).
+- Las sesiones, los tokens personales y los de OAuth se guardan solo como hash.
+- Datos en un Postgres del propio servidor (Coolify), con copia diaria automática (se guardan 14).
+- La web no se indexa y no hace peticiones a terceros (las fuentes son propias).
+
+## Fuera de alcance en la v1 (ideas para después)
+
+- Compartir una lista con otra persona de la casa.
+- Varias listas o tiendas, con secciones propias o en otro orden.
+- Entrar con un código o un enlace que llega al correo; «olvidé mi contraseña».
+- Precios, presupuesto y cupones.
+- Avisos (por ejemplo, al llegar a la tienda) y listas que se repiten.
+- De una receta a la lista; escanear códigos de barras o fotos.
+- Clasificación con IA.

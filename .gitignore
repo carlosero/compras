@@ -1,0 +1,22 @@
+# Dependencias y compilados
+node_modules/
+dist/
+dev-dist/
+coverage/
+test-results/
+playwright-report/
+
+# Secretos y datos locales: este repo es público
+.env
+.env.*
+!.env.example
+CLAUDE.local.md
+*.local.md
+.claude/settings.local.json
+.claude/local/
+*.pem
+*.key
+
+# Ruido
+*.log
+.DS_Store

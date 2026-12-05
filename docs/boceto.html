@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>compras · boceto de la v1</title>
+<style>
+  :root {
+    --page: #e9e7e0;
+    --bg: #f6f5f1;
+    --surface: #ffffff;
+    --surface-2: #efede6;
+    --ink: #1c211d;
+    --ink-2: #5b625b;
+    --ink-3: #8c928a;
+    --line: #e3e0d7;
+    --accent: #2d6a4a;
+    --accent-ink: #ffffff;
+    --accent-soft: #dfece3;
+    --danger: #b2402e;
+    --produce: #3e8a45;
+    --dairy: #386cae;
+    --meat: #bf4f3d;
+    --aisles: #ad7a1a;
+    --frame: #1a1d1b;
+    --toast: #1f2420;
+    --toast-ink: #f3f4f1;
+    --scrim: rgba(12, 14, 13, 0.38);
+    color-scheme: light;
+  }
+  :root[data-theme='dark'] {
+    --page: #0b0d0c;
+    --bg: #131614;
+    --surface: #1c201e;
+    --surface-2: #262b28;
+    --ink: #eceee9;
+    --ink-2: #a5aca4;
+    --ink-3: #747b73;
+    --line: #2b302d;
+    --accent: #6cb58b;
+    --accent-ink: #0d1510;
+    --accent-soft: #1c3026;
+    --danger: #e8846f;
+    --produce: #79c37f;
+    --dairy: #80a9e9;
+    --meat: #ef8d7a;
+    --aisles: #e2b65d;
+    --frame: #000000;
+    --toast: #eceee9;
+    --toast-ink: #131614;
+    --scrim: rgba(0, 0, 0, 0.55);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html {
+    background: var(--page);
+    color: var(--ink);
+    font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body { margin: 0; padding: 32px 20px 72px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* Página del boceto */
+  .top { max-width: 1640px; margin: 0 auto 22px; display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: center; }
+  .brand { display: flex; gap: 14px; align-items: center; }
+  .brand h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+  .brand p { margin: 2px 0 0; color: var(--ink-2); font-size: 14px; }
+  .intro { flex: 1 1 420px; color: var(--ink-2); font-size: 14px; line-height: 1.55; margin: 0; }
+  .modes { display: flex; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
+  .modes button { border: 0; background: transparent; padding: 7px 12px; border-radius: 9px; font-size: 13px; color: var(--ink-2); }
+  .modes button[aria-pressed='true'] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
+  .swatches { max-width: 1640px; margin: 0 auto 30px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .swatch { display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px 5px 6px; font-size: 13px; }
+  .swatch i { width: 16px; height: 16px; border-radius: 50%; background: var(--c); }
+  .swatch code { color: var(--ink-3); font-size: 12px; }
+  .shots { display: flex; flex-wrap: wrap; justify-content: center; gap: 40px 32px; }
+  .shot > h2 { font-size: 14px; font-weight: 500; color: var(--ink-2); margin: 0 0 12px 10px; }
+  .shot > h2 b { color: var(--ink); font-weight: 650; }
+  .notes { max-width: 980px; margin: 48px auto 0; color: var(--ink-2); font-size: 14px; line-height: 1.6; }
+  .notes h2 { color: var(--ink); font-size: 16px; margin: 0 0 8px; }
+
+  /* Teléfono */
+  .phone {
+    width: 375px; height: 780px; border: 10px solid var(--frame); border-radius: 50px;
+    background: var(--bg); position: relative; overflow: hidden; display: flex; flex-direction: column;
+    box-shadow: 0 40px 80px -40px rgba(15, 20, 15, 0.45);
+  }
+  .status { flex: none; height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 0 26px 0 30px; font-size: 14px; font-weight: 650; }
+  .status .sys { display: flex; gap: 6px; align-items: center; }
+  .status svg { fill: currentColor; }
+  .screen { flex: 1; overflow-y: auto; position: relative; padding-bottom: 96px; scrollbar-width: none; }
+  .screen::-webkit-scrollbar { display: none; }
+
+  /* Cabecera y campo de añadir */
+  .appbar { display: flex; align-items: center; gap: 10px; padding: 4px 10px 12px 20px; }
+  .appbar h1 { margin: 0; font-size: 28px; font-weight: 750; letter-spacing: -0.025em; flex: 1; }
+  .count { font-size: 13px; color: var(--ink-2); background: var(--surface-2); padding: 5px 10px; border-radius: 999px; white-space: nowrap; }
+  .iconbtn { width: 42px; height: 42px; border-radius: 12px; border: 0; background: transparent; font-size: 22px; line-height: 1; display: grid; place-items: center; }
+  .iconbtn:hover { background: var(--surface-2); }
+  .add { position: relative; margin: 0 12px 4px; }
+  .add input {
+    width: 100%; height: 50px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface);
+    color: var(--ink); font: inherit; font-size: 17px; padding: 0 56px 0 16px; outline: none;
+  }
+  .add input::placeholder { color: var(--ink-3); }
+  .add input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .add > button { position: absolute; right: 7px; top: 7px; width: 36px; height: 36px; border-radius: 10px; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 24px; line-height: 1; display: grid; place-items: center; }
+  .suggest { position: absolute; left: 0; right: 0; top: 56px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 36px -16px rgba(0, 0, 0, 0.35); z-index: 5; padding: 6px; }
+  .suggest button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 11px 10px; border: 0; background: transparent; font-size: 16px; border-radius: 10px; text-align: left; }
+  .suggest button[aria-selected='true'], .suggest button:hover { background: var(--surface-2); }
+  .suggest small { margin-left: auto; color: var(--ink-3); font-size: 13px; }
+  .suggest .on-list { color: var(--accent); font-weight: 600; }
+
+  /* Secciones y filas */
+  .sec h2, .group, .bought-head .toggle {
+    display: flex; align-items: center; gap: 8px; margin: 20px 20px 8px; font-size: 12px; font-weight: 650;
+    letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-2);
+  }
+  .sec h2 .n { color: var(--ink-3); font-weight: 500; letter-spacing: 0.04em; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+  .card { margin: 0 12px; background: var(--surface); border-radius: 16px; border: 1px solid var(--line); overflow: hidden; }
+  .row {
+    display: grid; grid-template-columns: 26px 1fr auto 36px; align-items: center; gap: 12px;
+    min-height: 54px; padding: 0 6px 0 14px; border-top: 1px solid var(--line); cursor: pointer; outline: none;
+  }
+  .row:first-child { border-top: 0; }
+  .row:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+  .check { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--c, var(--ink-3)); display: grid; place-items: center; }
+  .row.bought .check { background: var(--accent); border-color: var(--accent); }
+  .row.bought .check::after { content: ''; width: 6px; height: 11px; border: solid var(--accent-ink); border-width: 0 2.5px 2.5px 0; transform: translateY(-1px) rotate(45deg); }
+  .name { font-size: 17px; line-height: 1.3; padding: 14px 0; }
+  .row.bought .name { text-decoration: line-through; color: var(--ink-3); }
+  .qty { font-size: 15px; color: var(--ink-2); white-space: nowrap; }
+  .row.bought .qty { color: var(--ink-3); }
+  .more { width: 36px; height: 36px; border: 0; background: transparent; color: var(--ink-3); border-radius: 10px; font-size: 20px; line-height: 1; }
+  .more:hover { background: var(--surface-2); color: var(--ink); }
+  .row.flash { animation: flash 1.3s ease; }
+  @keyframes flash { from { background: var(--accent-soft); } to { background: transparent; } }
+  .bought-head { display: flex; align-items: center; margin: 22px 16px 8px 20px; }
+  .bought-head .toggle { margin: 0; border: 0; background: transparent; padding: 6px 0; }
+  .bought-head .clear { margin-left: auto; border: 0; background: transparent; color: var(--accent); font-size: 15px; font-weight: 650; padding: 6px 4px; }
+  .all-done { margin: 28px 24px 0; text-align: center; color: var(--ink-2); font-size: 15px; }
+
+  /* Avisos, hoja, menú y toast */
+  .pill { margin: 0 12px 10px; display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 12px; background: var(--surface-2); color: var(--ink-2); font-size: 14px; }
+  .pill-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--aisles); }
+  .scrim { position: absolute; inset: 0; background: var(--scrim); display: flex; align-items: flex-end; z-index: 10; }
+  .scrim.center { align-items: center; justify-content: center; padding: 24px; }
+  .sheet { width: 100%; background: var(--surface); border-radius: 22px 22px 0 0; padding: 10px 20px 30px; }
+  .grabber { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 10px; }
+  .field label { display: block; font-size: 13px; color: var(--ink-2); margin: 14px 0 6px; }
+  .field input { width: 100%; height: 46px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--ink); font: inherit; font-size: 17px; padding: 0 14px; outline: none; }
+  .field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .seg button { height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); font-size: 14px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 4px; }
+  .seg button[aria-pressed='true'] { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--surface)); }
+  .hint { font-size: 13px; color: var(--ink-3); margin: 8px 0 0; min-height: 18px; }
+  .sheet-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; }
+  .btn { height: 46px; padding: 0 20px; border-radius: 12px; border: 0; font-size: 16px; font-weight: 650; }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); }
+  .btn.secondary { background: var(--surface-2); color: var(--ink); }
+  .btn.danger-text { background: transparent; color: var(--danger); padding: 0 6px; }
+  .btn.sm { height: 38px; padding: 0 16px; font-size: 15px; }
+  .btn.block { width: 100%; }
+  .dialog { background: var(--surface); border-radius: 18px; padding: 22px 20px 18px; width: 100%; }
+  .dialog h3 { margin: 0 0 6px; font-size: 18px; }
+  .dialog p { margin: 0 0 18px; color: var(--ink-2); font-size: 15px; line-height: 1.45; }
+  .dialog .actions { display: flex; gap: 10px; justify-content: flex-end; }
+  .dialog .btn.danger { background: var(--danger); color: var(--surface); }
+  .menu { position: absolute; top: 96px; right: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.4); padding: 6px; z-index: 12; min-width: 200px; }
+  .menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 11px 12px; border-radius: 10px; font-size: 16px; }
+  .menu button:hover { background: var(--surface-2); }
+  .menu .danger { color: var(--danger); }
+  .toast {
+    position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20; background: var(--toast); color: var(--toast-ink);
+    border-radius: 999px; padding: 6px 6px 6px 18px; display: flex; gap: 10px; align-items: center; font-size: 15px; white-space: nowrap;
+    box-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.5);
+  }
+  .toast button { border: 0; background: transparent; color: var(--toast-ink); font-weight: 700; padding: 8px 12px; border-radius: 999px; }
+  .toast button:hover { background: color-mix(in srgb, var(--toast-ink) 14%, transparent); }
+  .toast.plain { padding: 12px 18px; }
+
+  /* Lista vacía */
+  .empty { text-align: center; padding: 64px 36px 0; color: var(--ink-2); }
+  .empty h3 { margin: 18px 0 8px; color: var(--ink); font-size: 19px; }
+  .empty p { margin: 0 0 10px; font-size: 15px; line-height: 1.5; }
+  .empty q { color: var(--ink); font-style: italic; }
+
+  /* Ajustes */
+  .nav { display: flex; align-items: center; padding: 4px 16px 6px 12px; }
+  .back { color: var(--accent); font-size: 17px; font-weight: 500; padding: 8px 6px; }
+  .navtitle { margin: 2px 20px 4px; font-size: 28px; font-weight: 750; letter-spacing: -0.025em; }
+  .group { margin-top: 22px; }
+  .line { display: flex; align-items: center; gap: 12px; padding: 13px 14px 13px 16px; border-top: 1px solid var(--line); font-size: 16px; }
+  .line:first-child { border-top: 0; }
+  .line.col { flex-direction: column; align-items: flex-start; }
+  .line .text { font-size: 15px; color: var(--ink-2); line-height: 1.45; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .line > .mono { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .line > .link { flex: none; }
+  .small { font-size: 13px; color: var(--ink-3); margin-top: 2px; }
+  .link { margin-left: auto; border: 0; background: transparent; color: var(--accent); font-weight: 650; font-size: 15px; padding: 4px 2px; white-space: nowrap; }
+  .link.danger { color: var(--danger); }
+  .link.start { margin-left: 0; }
+  .steps { margin: 0; padding: 2px 16px 14px 36px; color: var(--ink-2); font-size: 14.5px; line-height: 1.55; }
+  .foot { margin: 10px 24px 0; font-size: 13px; color: var(--ink-3); line-height: 1.5; }
+
+  /* Conectar */
+  .consent { padding: 40px 26px 0; text-align: center; }
+  .pair { display: flex; align-items: center; justify-content: center; gap: 14px; }
+  .client { width: 64px; height: 64px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--line); display: grid; place-items: center; font-size: 26px; font-weight: 700; color: var(--ink-2); }
+  .link-dots { color: var(--ink-3); letter-spacing: 2px; font-size: 18px; }
+  .consent h1 { font-size: 22px; line-height: 1.3; letter-spacing: -0.015em; margin: 26px 0 18px; }
+  .perms { list-style: none; padding: 0; margin: 0 0 18px; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+  .perms li { padding: 13px 16px 13px 44px; position: relative; border-top: 1px solid var(--line); font-size: 15.5px; }
+  .perms li:first-child { border-top: 0; }
+  .perms li::before { content: ''; position: absolute; left: 20px; top: 18px; width: 5px; height: 10px; border: solid var(--accent); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+  .consent .small { margin: 0 6px 24px; line-height: 1.5; }
+  .stack { display: grid; gap: 10px; }
+</style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
+        <rect width="64" height="64" rx="15" fill="#2d6a4a" />
+        <path d="M19 25h26l-2.2 21.2A4 4 0 0 1 38.8 50H25.2a4 4 0 0 1-4-3.8z" fill="#f6f5f1" />
+        <path d="M25.5 25v-3.2a6.5 6.5 0 0 1 13 0V25" fill="none" stroke="#f6f5f1" stroke-width="3.2" stroke-linecap="round" />
+        <path d="m26.5 37.5 4 4 8-8.5" fill="none" stroke="#2d6a4a" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <div>
+        <h1>compras · boceto de la v1</h1>
+        <p>Referencia visual, no es la app. El icono de arriba es la base de <code>public/favicon.svg</code>.</p>
+      </div>
+    </div>
+    <p class="intro">
+      La pantalla 1 funciona: escribe «2 aguacates, leche de almendra, jugo de naranja» y pulsa Intro; escribe «le» para ver sugerencias; toca una fila para marcarla; ⋯ abre la ficha (cambia la sección y la lista lo aprende). El diccionario de aquí es una muestra mínima.
+    </p>
+    <div class="modes" role="group" aria-label="Tema">
+      <button type="button" data-mode="system">Sistema</button>
+      <button type="button" data-mode="light">Claro</button>
+      <button type="button" data-mode="dark">Oscuro</button>
+    </div>
+  </header>
+
+  <div class="swatches" aria-label="Colores base">
+    <span class="swatch" style="--c: var(--produce)"><i></i>Produce <code>--produce</code></span>
+    <span class="swatch" style="--c: var(--dairy)"><i></i>Dairy <code>--dairy</code></span>
+    <span class="swatch" style="--c: var(--meat)"><i></i>Carnes <code>--meat</code></span>
+    <span class="swatch" style="--c: var(--aisles)"><i></i>Pasillos <code>--aisles</code></span>
+    <span class="swatch" style="--c: var(--accent)"><i></i>Acento <code>--accent</code></span>
+    <span class="swatch" style="--c: var(--bg)"><i></i>Fondo <code>--bg</code></span>
+    <span class="swatch" style="--c: var(--surface)"><i></i>Superficie <code>--surface</code></span>
+    <span class="swatch" style="--c: var(--danger)"><i></i>Borrar <code>--danger</code></span>
+  </div>
+
+  <main class="shots">
+    <!-- 1 · La lista (interactiva) -->
+    <section class="shot">
+      <h2><b>1 · La lista</b> · interactiva</h2>
+      <div class="phone" id="p1">
+        <div class="status">
+          <span>9:41</span>
+          <span class="sys">
+            <svg width="17" height="11" viewBox="0 0 17 11" aria-hidden="true"><rect x="0" y="7" width="3" height="4" rx="1" /><rect x="4.5" y="5" width="3" height="6" rx="1" /><rect x="9" y="2.5" width="3" height="8.5" rx="1" /><rect x="13.5" y="0" width="3" height="11" rx="1" /></svg>
+            <svg width="25" height="12" viewBox="0 0 25 12" aria-hidden="true"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="currentColor" opacity=".45" /><rect x="2" y="2" width="16" height="8" rx="1.6" /><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45" /></svg>
+          </span>
+        </div>
+        <div class="screen" id="p1-screen">
+          <header class="appbar">
+            <h1>Compras</h1>
+            <span class="count" id="p1-count"></span>
+            <button class="iconbtn" id="p1-menu-btn" type="button" aria-label="Menú" aria-haspopup="menu" aria-expanded="false">⋯</button>
+          </header>
+          <form class="add" id="p1-add" autocomplete="off">
+            <input id="p1-input" placeholder="Añadir… (leche, 2 aguacates)" aria-label="Añadir a la lista" aria-autocomplete="list" aria-controls="p1-suggest" />
+            <button type="submit" aria-label="Añadir">+</button>
+            <div class="suggest" id="p1-suggest" role="listbox" aria-label="Sugerencias" hidden></div>
+          </form>
+          <div id="p1-list"></div>
+        </div>
+        <div id="p1-overlay"></div>
+        <div id="p1-toast"></div>
+        <div class="sr" aria-live="polite" id="p1-live"></div>
+      </div>
+    </section>
+
+    <!-- 2 · Lista vacía y sin conexión -->
+    <section class="shot">
+      <h2><b>2 · Lista vacía</b> · sin conexión</h2>
+      <div class="phone" aria-hidden="true">
+        <div class="status">
+          <span>9:41</span>
+          <span class="sys">
+            <svg width="17" height="11" viewBox="0 0 17 11"><rect x="0" y="7" width="3" height="4" rx="1" /><rect x="4.5" y="5" width="3" height="6" rx="1" opacity=".3" /><rect x="9" y="2.5" width="3" height="8.5" rx="1" opacity=".3" /><rect x="13.5" y="0" width="3" height="11" rx="1" opacity=".3" /></svg>
+            <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="currentColor" opacity=".45" /><rect x="2" y="2" width="11" height="8" rx="1.6" /><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45" /></svg>
+          </span>
+        </div>
+        <div class="screen">
+          <header class="appbar">
+            <h1>Compras</h1>
+            <span class="count">Nada por comprar</span>
+            <span class="iconbtn">⋯</span>
+          </header>
+          <div class="pill"><span class="pill-dot"></span>Sin conexión · 1 cambio por enviar</div>
+          <div class="add">
+            <input placeholder="Añadir… (leche, 2 aguacates)" readonly tabindex="-1" />
+            <button type="button" tabindex="-1">+</button>
+          </div>
+          <div class="empty">
+            <svg viewBox="0 0 64 64" width="72" height="72">
+              <path d="M19 25h26l-2.2 21.2A4 4 0 0 1 38.8 50H25.2a4 4 0 0 1-4-3.8z" fill="var(--surface)" stroke="var(--ink-3)" stroke-width="2" stroke-linejoin="round" />
+              <path d="M25.5 25v-3.2a6.5 6.5 0 0 1 13 0V25" fill="none" stroke="var(--ink-3)" stroke-width="2.5" stroke-linecap="round" />
+            </svg>
+            <h3>Tu lista está vacía</h3>
+            <p>Escribe arriba lo que haga falta; varios a la vez, separados por comas.</p>
+            <p>O pídeselo a Claude: <q>añade leche, huevos y café</q>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 · Ajustes -->
+    <section class="shot">
+      <h2><b>3 · Ajustes</b> · instalar y conectar Claude</h2>
+      <div class="phone" aria-hidden="true">
+        <div class="status">
+          <span>9:41</span>
+          <span class="sys">
+            <svg width="17" height="11" viewBox="0 0 17 11"><rect x="0" y="7" width="3" height="4" rx="1" /><rect x="4.5" y="5" width="3" height="6" rx="1" /><rect x="9" y="2.5" width="3" height="8.5" rx="1" /><rect x="13.5" y="0" width="3" height="11" rx="1" /></svg>
+            <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="currentColor" opacity=".45" /><rect x="2" y="2" width="16" height="8" rx="1.6" /><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45" /></svg>
+          </span>
+        </div>
+        <div class="screen">
+          <div class="nav"><span class="back">‹ Lista</span></div>
+          <h1 class="navtitle">Ajustes</h1>
+
+          <h3 class="group">Cuenta</h3>
+          <div class="card">
+            <div class="line"><span>demo@compras.test</span><span class="link">Salir</span></div>
+          </div>
+
+          <h3 class="group">Instalar la app</h3>
+          <div class="card">
+            <div class="line col">
+              <span class="text">Tenla en el teléfono y en el ordenador como una app más. Abre también sin conexión.</span>
+              <span class="btn primary sm" style="display:inline-grid;place-items:center">Instalar</span>
+            </div>
+          </div>
+
+          <h3 class="group">Conectar con Claude</h3>
+          <div class="card">
+            <div class="line"><span class="mono">https://compras.carlosero.dev/mcp</span><span class="link">Copiar</span></div>
+            <ol class="steps">
+              <li>En Claude, abre <b>Ajustes → Conectores</b>.</li>
+              <li><b>Añadir conector personalizado</b> y pega la dirección.</li>
+              <li><b>Conectar</b> y luego <b>Permitir</b> aquí.</li>
+            </ol>
+          </div>
+
+          <h3 class="group">Apps conectadas</h3>
+          <div class="card">
+            <div class="line"><div><div>Claude</div><div class="small">Desde el 5 dic. · usada hace 3 min</div></div><span class="link danger">Desconectar</span></div>
+          </div>
+
+          <h3 class="group">Tokens personales</h3>
+          <div class="card">
+            <div class="line"><div><div>Claude Code (portátil)</div><div class="small">Creado el 5 dic. · usado hace 2 h</div></div><span class="link danger">Revocar</span></div>
+            <div class="line"><span class="link start">+ Crear token</span></div>
+          </div>
+          <p class="foot">Para herramientas que dejan poner una cabecera, como Claude Code: <span class="mono">x-api-key: cpat_…</span>. El token se muestra una sola vez.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 · Conectar -->
+    <section class="shot">
+      <h2><b>4 · Conectar</b> · aprobar a Claude (OAuth)</h2>
+      <div class="phone" aria-hidden="true">
+        <div class="status">
+          <span>9:41</span>
+          <span class="sys">
+            <svg width="17" height="11" viewBox="0 0 17 11"><rect x="0" y="7" width="3" height="4" rx="1" /><rect x="4.5" y="5" width="3" height="6" rx="1" /><rect x="9" y="2.5" width="3" height="8.5" rx="1" /><rect x="13.5" y="0" width="3" height="11" rx="1" /></svg>
+            <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="currentColor" opacity=".45" /><rect x="2" y="2" width="16" height="8" rx="1.6" /><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45" /></svg>
+          </span>
+        </div>
+        <div class="screen consent">
+          <div class="pair">
+            <svg viewBox="0 0 64 64" width="64" height="64">
+              <rect width="64" height="64" rx="15" fill="#2d6a4a" />
+              <path d="M19 25h26l-2.2 21.2A4 4 0 0 1 38.8 50H25.2a4 4 0 0 1-4-3.8z" fill="#f6f5f1" />
+              <path d="M25.5 25v-3.2a6.5 6.5 0 0 1 13 0V25" fill="none" stroke="#f6f5f1" stroke-width="3.2" stroke-linecap="round" />
+              <path d="m26.5 37.5 4 4 8-8.5" fill="none" stroke="#2d6a4a" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span class="link-dots">··· ⇄ ···</span>
+            <span class="client">C</span>
+          </div>
+          <h1>«Claude» quiere usar tu lista de compras</h1>
+          <ul class="perms">
+            <li>Ver lo que falta y lo comprado</li>
+            <li>Añadir artículos</li>
+            <li>Marcarlos como comprados</li>
+            <li>Quitar artículos y vaciar la lista</li>
+          </ul>
+          <p class="small">Entraste como demo@compras.test. Puedes desconectarla cuando quieras en Ajustes.</p>
+          <div class="stack">
+            <span class="btn primary block" style="display:grid;place-items:center">Permitir</span>
+            <span class="btn secondary block" style="display:grid;place-items:center">Cancelar</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <section class="notes">
+    <h2>Notas para la implementación</h2>
+    <ul>
+      <li>Tocar la fila entera marca o desmarca; ⋯ abre la ficha. Filas de 54 px y botones de al menos 44 px: se usa con una mano en la tienda.</li>
+      <li>Campo de añadir de 50 px con texto de 17 px (en iOS, 16 px o más evita el zoom al enfocar). Intro añade; varios a la vez con comas.</li>
+      <li>El color de la sección va en el punto del encabezado y en el borde del círculo, nunca solo: el nombre de la sección siempre se lee.</li>
+      <li>Las secciones vacías no se muestran; «Comprado» va plegado al final, con «Quitar comprados».</li>
+      <li>En el ordenador, la ficha es un diálogo centrado y la lista tiene un ancho máximo de unos 640 px.</li>
+      <li>Modo claro y oscuro según el sistema (arriba se puede forzar para revisar).</li>
+    </ul>
+  </section>
+
+<script>
+  // ---------- Tema ----------
+  const root = document.documentElement
+  const media = matchMedia('(prefers-color-scheme: dark)')
+  let mode = 'system'
+  function applyTheme() {
+    const dark = mode === 'dark' || (mode === 'system' && media.matches)
+    root.dataset.theme = dark ? 'dark' : 'light'
+    for (const b of document.querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
+  }
+  media.addEventListener('change', applyTheme)
+  for (const b of document.querySelectorAll('[data-mode]')) b.addEventListener('click', () => { mode = b.dataset.mode; applyTheme() })
+  applyTheme()
+
+  // ---------- Texto y clasificación (muestra mínima) ----------
+  const SECTIONS = [
+    { id: 'produce', label: 'Produce' },
+    { id: 'dairy', label: 'Dairy' },
+    { id: 'meat', label: 'Carnes' },
+    { id: 'aisles', label: 'Pasillos' },
+  ]
+  const LABEL = Object.fromEntries(SECTIONS.map((s) => [s.id, s.label]))
+  const WORDS = {
+    produce: 'aguacate platano tomate cilantro cebolla limon lechuga manzana papa zanahoria fresa uva pina mango chile jalapeno ajo pepino espinaca brocoli naranja sandia melon calabacita flor planta avocado banana onion tomato lettuce apple lime lemon potato carrot strawberry grape garlic spinach orange',
+    dairy: 'leche yogur yogurt queso mantequilla crema huevo kefir milk cheese butter egg cream',
+    meat: 'pollo res cerdo carne pechuga muslo chuleta bistec salmon camaron tocino pescado pavo chorizo jamon salchicha chicken beef pork steak bacon shrimp turkey fish sausage ham',
+    aisles: 'arroz frijol pasta cafe te azucar sal harina aceite pan tortilla cereal avena galleta jugo refresco agua salsa atun sopa helado papel jabon detergente cloro servilleta champu rice beans coffee tea sugar salt flour oil bread juice soda water sauce soup oats cookie chips soap',
+  }
+  const PHRASES = {
+    'crema de cacahuate': 'aisles',
+    'papas fritas': 'aisles',
+    'leche de almendra': 'dairy',
+    'leche condensada': 'aisles',
+    'salsa de tomate': 'aisles',
+  }
+  const plain = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  function stem(w) {
+    if (w.length <= 3) return w
+    let s = w
+    if (s.endsWith('s')) s = s.slice(0, -1)
+    if (s.length > 3 && s.endsWith('e')) s = s.slice(0, -1)
+    if (s.endsWith('z')) s = `${s.slice(0, -1)}c`
+    else if (s.endsWith('y')) s = `${s.slice(0, -1)}i`
+    return s
+  }
+  const itemKey = (name) => plain(name).split(' ').filter(Boolean).map(stem).join(' ')
+  const DICT = new Map()
+  for (const [section, words] of Object.entries(WORDS)) for (const w of words.split(' ')) DICT.set(stem(w), section)
+  const PHRASE_MAP = new Map(Object.entries(PHRASES).map(([p, s]) => [itemKey(p), s]))
+  const learned = new Map()
+
+  function classify(name) {
+    const key = itemKey(name)
+    if (learned.has(key)) return learned.get(key)
+    if (PHRASE_MAP.has(key)) return PHRASE_MAP.get(key)
+    const words = key.split(' ')
+    const ordered = words.includes('de') ? words : [...words].reverse()
+    for (const w of ordered) if (DICT.has(w)) return DICT.get(w)
+    return 'aisles'
+  }
+
+  const UNITS = new Set('g gr kg lb lbs libra oz onza galon gal litro l ml paquete caja bolsa lata botella docena pieza pack box bag can bottle dozen'.split(' ').map(stem))
+  const NUMBER = /^(\d+(?:[.,]\d+)?|\d+\/\d+|un|una|uno|dos|tres|cuatro|cinco|seis|media|medio)\s+(.+)$/i
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1)
+  function parseEntry(text) {
+    return text.split(/[,\n]/).map((t) => t.trim().replace(/\s+/g, ' ')).filter(Boolean).map((t) => {
+      let name = t
+      let quantity = ''
+      const m = t.match(NUMBER)
+      if (m) {
+        quantity = m[1]
+        name = m[2]
+        const u = name.match(/^(\S+)\s+(?:de\s+)?(.+)$/i)
+        if (u && UNITS.has(stem(plain(u[1])))) {
+          quantity = `${quantity} ${u[1]}`
+          name = u[2]
+        } else if (/^un[oa]?$/i.test(quantity)) {
+          quantity = ''
+        }
+      } else {
+        const x = t.match(/^(.+?)\s*x\s*(\d+)$/i)
+        if (x) {
+          name = x[1]
+          quantity = x[2]
+        }
+      }
+      return { name: cap(name.trim()).slice(0, 80), quantity: quantity.slice(0, 30) }
+    })
+  }
+
+  // ---------- Estado de la pantalla 1 ----------
+  let seq = 0
+  const newId = () => `i${++seq}`
+  const state = { items: [], open: false, sheet: null, menu: false, confirm: false, toast: null, suggest: [], active: -1 }
+  const history = []
+  function remember(name) {
+    const k = itemKey(name)
+    const i = history.findIndex((n) => itemKey(n) === k)
+    if (i >= 0) history.splice(i, 1)
+    history.unshift(name)
+  }
+  function seed(name, quantity, bought = false) {
+    state.items.push({ id: newId(), name, quantity, section: classify(name), bought })
+    remember(name)
+  }
+  for (const n of ['Avena', 'Atún', 'Arroz', 'Manzanas', 'Carne molida', 'Queso Oaxaca', 'Jabón de trastes', 'Limones', 'Lechuga', 'Leche de almendra']) remember(n)
+  seed('Aguacates', '2')
+  seed('Cilantro', '')
+  seed('Plátanos', '6')
+  seed('Leche', '1 galón')
+  seed('Huevos', '1 docena')
+  seed('Pechuga de pollo', '2 lb')
+  seed('Café', '')
+  seed('Tortillas de maíz', '')
+  seed('Papel de baño', '')
+  seed('Yogur griego', '', true)
+  seed('Cebolla', '', true)
+  seed('Pan integral', '', true)
+
+  const $ = (sel) => document.querySelector(sel)
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+  const say = (text) => { $('#p1-live').textContent = text }
+
+  function rowHtml(i) {
+    return `<div class="row${i.bought ? ' bought' : ''}${i.flash ? ' flash' : ''}" data-id="${i.id}" style="--c: var(--${i.section})" role="checkbox" aria-checked="${i.bought}" tabindex="0">
+      <span class="check" aria-hidden="true"></span>
+      <span class="name">${esc(i.name)}</span>
+      <span class="qty">${esc(i.quantity)}</span>
+      <button class="more" type="button" data-act="edit" aria-label="Editar ${esc(i.name)}">⋯</button>
+    </div>`
+  }
+
+  function render() {
+    const pending = state.items.filter((i) => !i.bought)
+    const bought = state.items.filter((i) => i.bought)
+    $('#p1-count').textContent = pending.length ? `${pending.length} por comprar` : 'Nada por comprar'
+    let html = ''
+    for (const s of SECTIONS) {
+      const rows = pending.filter((i) => i.section === s.id)
+      if (!rows.length) continue
+      html += `<section class="sec" style="--c: var(--${s.id})"><h2><span class="dot"></span>${s.label}<span class="n">· ${rows.length}</span></h2><div class="card">${rows.map(rowHtml).join('')}</div></section>`
+    }
+    if (!pending.length && bought.length) html += '<p class="all-done">No te falta nada.</p>'
+    if (bought.length) {
+      html += `<div class="bought-head"><button class="toggle" type="button" data-act="toggle-bought" aria-expanded="${state.open}">${state.open ? '▾' : '▸'} Comprado · ${bought.length}</button><button class="clear" type="button" data-act="clear-bought">Quitar comprados</button></div>`
+      if (state.open) html += `<div class="card">${bought.map(rowHtml).join('')}</div>`
+    }
+    if (!state.items.length) html += '<div class="empty"><h3>Tu lista está vacía</h3><p>Escribe arriba lo que haga falta.</p></div>'
+    $('#p1-list').innerHTML = html
+    renderOverlay()
+  }
+
+  function renderOverlay() {
+    const overlay = $('#p1-overlay')
+    $('#p1-menu-btn').setAttribute('aria-expanded', String(state.menu))
+    if (state.sheet) {
+      const it = state.items.find((i) => i.id === state.sheet.id)
+      const sec = state.sheet.section
+      overlay.innerHTML = `<div class="scrim" data-act="close-sheet"><div class="sheet" role="dialog" aria-label="Editar ${esc(it.name)}">
+        <div class="grabber"></div>
+        <div class="field"><label for="p1-name">Nombre</label><input id="p1-name" value="${esc(state.sheet.name)}" /></div>
+        <div class="field"><label for="p1-qty">Cantidad</label><input id="p1-qty" value="${esc(state.sheet.quantity)}" placeholder="2, 1 galón, 500 g…" /></div>
+        <div class="field"><label>Sección</label><div class="seg">${SECTIONS.map((s) => `<button type="button" data-act="pick" data-section="${s.id}" style="--c: var(--${s.id})" aria-pressed="${s.id === sec}"><span class="dot"></span>${s.label}</button>`).join('')}</div>
+        <p class="hint">${sec !== it.section ? `La próxima vez, «${esc(it.name)}» irá directo a ${LABEL[sec]}.` : ''}</p></div>
+        <div class="sheet-actions"><button class="btn danger-text" type="button" data-act="delete">Borrar</button><button class="btn primary" type="button" data-act="save">Listo</button></div>
+      </div></div>`
+      return
+    }
+    if (state.confirm) {
+      overlay.innerHTML = `<div class="scrim center" data-act="close-confirm"><div class="dialog" role="alertdialog" aria-label="Vaciar la lista">
+        <h3>¿Vaciar la lista?</h3><p>Se borran los ${state.items.length} artículos, pendientes y comprados.</p>
+        <div class="actions"><button class="btn secondary" type="button" data-act="cancel-confirm">Cancelar</button><button class="btn danger" type="button" data-act="empty">Vaciar</button></div>
+      </div></div>`
+      return
+    }
+    if (state.menu) {
+      overlay.innerHTML = `<div class="scrim" style="background:transparent" data-act="close-menu"></div><div class="menu" role="menu">
+        <button type="button" role="menuitem" class="danger" data-act="ask-empty">Vaciar la lista</button>
+        <button type="button" role="menuitem" data-act="noop">Ajustes</button>
+        <button type="button" role="menuitem" data-act="noop">Salir</button>
+      </div>`
+      return
+    }
+    overlay.innerHTML = ''
+  }
+
+  let toastTimer
+  function showToast(text, undo) {
+    clearTimeout(toastTimer)
+    state.toast = { text, undo }
+    renderToast()
+    toastTimer = setTimeout(() => { state.toast = null; renderToast() }, 5000)
+  }
+  function renderToast() {
+    const el = $('#p1-toast')
+    if (!state.toast) { el.innerHTML = ''; return }
+    el.innerHTML = state.toast.undo
+      ? `<div class="toast" role="status">${esc(state.toast.text)}<button type="button" id="p1-undo">Deshacer</button></div>`
+      : `<div class="toast plain" role="status">${esc(state.toast.text)}</div>`
+    const undo = $('#p1-undo')
+    if (undo) undo.addEventListener('click', () => { const fn = state.toast.undo; state.toast = null; renderToast(); fn() })
+  }
+
+  function flash(item) {
+    item.flash = true
+    setTimeout(() => { item.flash = false }, 1300)
+  }
+
+  function addText(text) {
+    const entries = parseEntry(text)
+    for (const e of entries) {
+      const key = itemKey(e.name)
+      const existing = state.items.find((i) => itemKey(i.name) === key)
+      if (existing) {
+        existing.bought = false
+        if (e.quantity) existing.quantity = e.quantity
+        flash(existing)
+        say(`${existing.name} ya estaba en la lista`)
+      } else {
+        const item = { id: newId(), name: e.name, quantity: e.quantity, section: classify(e.name), bought: false }
+        state.items.push(item)
+        flash(item)
+        say(`${item.name} añadido a ${LABEL[item.section]}`)
+      }
+      remember(e.name)
+    }
+    render()
+  }
+
+  function toggle(id) {
+    const it = state.items.find((i) => i.id === id)
+    if (!it) return
+    it.bought = !it.bought
+    say(`${it.name}: ${it.bought ? 'comprado' : 'pendiente'}`)
+    render()
+    const again = document.querySelector(`.row[data-id="${id}"]`)
+    if (again) again.focus({ preventScroll: true })
+  }
+
+  // ---------- Sugerencias ----------
+  const input = $('#p1-input')
+  const box = $('#p1-suggest')
+  function updateSuggest() {
+    const q = plain(input.value)
+    state.active = -1
+    state.suggest = q && !input.value.includes(',')
+      ? history.filter((n) => plain(n).startsWith(q) || plain(n).split(' ').some((w) => w.startsWith(q))).slice(0, 6)
+      : []
+    renderSuggest()
+  }
+  function renderSuggest() {
+    if (!state.suggest.length) { box.hidden = true; box.innerHTML = ''; return }
+    box.hidden = false
+    box.innerHTML = state.suggest.map((n, idx) => {
+      const sec = classify(n)
+      const onList = state.items.some((i) => !i.bought && itemKey(i.name) === itemKey(n))
+      return `<button type="button" role="option" data-name="${esc(n)}" aria-selected="${idx === state.active}" style="--c: var(--${sec})"><span class="dot"></span>${esc(n)}<small class="${onList ? 'on-list' : ''}">${onList ? 'en la lista' : LABEL[sec]}</small></button>`
+    }).join('')
+  }
+  input.addEventListener('input', updateSuggest)
+  input.addEventListener('keydown', (e) => {
+    if (!state.suggest.length) return
+    if (e.key === 'ArrowDown') { e.preventDefault(); state.active = (state.active + 1) % state.suggest.length; renderSuggest() }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); state.active = (state.active - 1 + state.suggest.length) % state.suggest.length; renderSuggest() }
+    else if (e.key === 'Escape') { state.suggest = []; renderSuggest() }
+  })
+  box.addEventListener('mousedown', (e) => e.preventDefault())
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-name]')
+    if (!b) return
+    addText(b.dataset.name)
+    input.value = ''
+    updateSuggest()
+    input.focus()
+  })
+  $('#p1-add').addEventListener('submit', (e) => {
+    e.preventDefault()
+    const text = state.active >= 0 ? state.suggest[state.active] : input.value
+    if (!text.trim()) return
+    addText(text)
+    input.value = ''
+    updateSuggest()
+  })
+
+  // ---------- Lista, ficha y menú ----------
+  $('#p1-list').addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')
+    if (act) {
+      if (act.dataset.act === 'toggle-bought') { state.open = !state.open; render() }
+      if (act.dataset.act === 'clear-bought') {
+        const removed = state.items.filter((i) => i.bought)
+        state.items = state.items.filter((i) => !i.bought)
+        render()
+        showToast(`${removed.length} quitados`, () => { state.items.push(...removed); render() })
+      }
+      if (act.dataset.act === 'edit') {
+        const it = state.items.find((i) => i.id === act.closest('.row').dataset.id)
+        state.sheet = { id: it.id, name: it.name, quantity: it.quantity, section: it.section }
+        renderOverlay()
+      }
+      return
+    }
+    const row = e.target.closest('.row')
+    if (row) toggle(row.dataset.id)
+  })
+  $('#p1-list').addEventListener('keydown', (e) => {
+    const row = e.target.closest('.row')
+    if (row && e.target === row && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); toggle(row.dataset.id) }
+  })
+  $('#p1-menu-btn').addEventListener('click', () => { state.menu = !state.menu; renderOverlay() })
+
+  $('#p1-overlay').addEventListener('input', (e) => {
+    if (!state.sheet) return
+    if (e.target.id === 'p1-name') state.sheet.name = e.target.value
+    if (e.target.id === 'p1-qty') state.sheet.quantity = e.target.value
+  })
+  $('#p1-overlay').addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')
+    if (!act) return
+    const a = act.dataset.act
+    if ((a === 'close-sheet' || a === 'close-confirm' || a === 'close-menu') && e.target !== act) return
+    if (a === 'close-sheet') state.sheet = null
+    if (a === 'close-confirm' || a === 'cancel-confirm') state.confirm = false
+    if (a === 'close-menu' || a === 'noop') state.menu = false
+    if (a === 'ask-empty') { state.menu = false; state.confirm = true }
+    if (a === 'empty') {
+      const all = state.items
+      state.items = []
+      state.confirm = false
+      render()
+      showToast('Lista vaciada', () => { state.items = all; render() })
+      return
+    }
+    if (a === 'pick') { state.sheet.section = act.dataset.section; renderOverlay(); return }
+    if (a === 'delete') {
+      const idx = state.items.findIndex((i) => i.id === state.sheet.id)
+      const [gone] = state.items.splice(idx, 1)
+      state.sheet = null
+      render()
+      showToast('Borrado', () => { state.items.splice(idx, 0, gone); render() })
+      return
+    }
+    if (a === 'save') {
+      const it = state.items.find((i) => i.id === state.sheet.id)
+      const name = state.sheet.name.trim()
+      if (name) it.name = cap(name).slice(0, 80)
+      it.quantity = state.sheet.quantity.trim().slice(0, 30)
+      if (state.sheet.section !== it.section) {
+        it.section = state.sheet.section
+        learned.set(itemKey(it.name), it.section)
+        flash(it)
+        showToast(`Aprendido: ${it.name} → ${LABEL[it.section]}`)
+      }
+      remember(it.name)
+      state.sheet = null
+      render()
+      return
+    }
+    renderOverlay()
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    if (state.sheet || state.confirm || state.menu) {
+      state.sheet = null
+      state.confirm = false
+      state.menu = false
+      renderOverlay()
+    }
+  })
+
+  render()
+</script>
+</body>
+</html>
