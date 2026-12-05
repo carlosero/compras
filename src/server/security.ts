@@ -25,3 +25,35 @@ export function securityHeaders(): MiddlewareHandler {
 }
 
 export const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n'
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * CSRF guard for /api: requests that change data must be JSON (a plain HTML
+ * form cannot send that), and a browser Origin must match our Host.
+ */
+export function csrfGuard(): MiddlewareHandler {
+  return async (c, next) => {
+    if (SAFE_METHODS.has(c.req.method)) return next()
+
+    const contentType = c.req.header('content-type') ?? ''
+    if (!/^application\/json\s*(;|$)/i.test(contentType)) {
+      return c.json({ error: 'Petición no permitida.', code: 'csrf' }, 403)
+    }
+
+    const origin = c.req.header('origin')
+    if (origin !== undefined) {
+      let originHost: string | null = null
+      try {
+        originHost = new URL(origin).host
+      } catch {
+        originHost = null
+      }
+      const host = c.req.header('host') ?? new URL(c.req.url).host
+      if (originHost === null || originHost !== host) {
+        return c.json({ error: 'Petición no permitida.', code: 'csrf' }, 403)
+      }
+    }
+    return next()
+  }
+}

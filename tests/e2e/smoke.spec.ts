@@ -6,8 +6,9 @@ test('the built app loads and the API is healthy', async ({ page, request }) => 
     if (msg.type() === 'error') errors.push(msg.text())
   })
 
+  // Without a session, the app opens on «Entrar».
   await page.goto('/')
-  await expect(page).toHaveTitle('Compras')
+  await expect(page).toHaveTitle('Entrar · Compras')
   await expect(page.getByRole('heading', { name: 'Compras' })).toBeVisible()
 
   const health = await request.get('/api/health')

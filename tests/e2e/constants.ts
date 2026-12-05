@@ -11,3 +11,7 @@ export function e2eDatabaseUrl(): string {
   url.pathname = `/${E2E_DATABASE}`
   return url.toString()
 }
+
+// Test accounts only ever use @compras.test addresses.
+export const E2E_EMAIL = 'prueba@compras.test'
+export const E2E_PASSWORD = 'clave-de-prueba-e2e'

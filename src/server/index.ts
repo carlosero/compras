@@ -1,9 +1,12 @@
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
+import { checkEmail, checkNewPassword } from '../shared/account'
 import { APP_VERSION } from '../shared/version'
 import { createApp } from './app'
+import { hashPassword } from './auth'
 import { loadConfig, missingDatabaseMessage } from './config'
+import { Accounts } from './domain/accounts'
 import { describeError } from './errors'
 import { type CleanupTask, scheduleCleanup } from './maintenance'
 import { migrate } from './migrations'
@@ -35,8 +38,28 @@ try {
   process.exit(1)
 }
 
+const accounts = new Accounts(sql)
+
+// Development only: the account of .env.example, so there is always a way in.
+if (config.devAccount) {
+  const email = checkEmail(config.devAccount.email)
+  const password = checkNewPassword(config.devAccount.password)
+  if (email.ok && password.ok) {
+    const created = await accounts.ensureUser(email.value, await hashPassword(password.value))
+    console.log(`Cuenta de desarrollo: ${email.value}${created ? ' (creada ahora)' : ''}`)
+  } else {
+    console.warn(
+      'COMPRAS_DEV_EMAIL o COMPRAS_DEV_PASSWORD no son válidos: no hay cuenta de desarrollo.',
+    )
+  }
+}
+
+if (!config.signupOpen) console.log('El registro de cuentas nuevas está cerrado (COMPRAS_SIGNUP).')
+
 // Expired rows are useless: they go now and once a day.
-const cleanupTasks: CleanupTask[] = []
+const cleanupTasks: CleanupTask[] = [
+  { name: 'las sesiones caducadas', run: () => accounts.deleteExpiredSessions() },
+]
 const stopCleanup = scheduleCleanup(cleanupTasks)
 
 const app = createApp({ config, sql })

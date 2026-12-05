@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { loadConfig, missingDatabaseMessage } from './config'
-import { makeTestApp } from './test-helpers'
+import { jsonInit, makeTestApp } from './test-helpers'
 
 describe('GET /api/health', () => {
   it('answers ok with the version and no caching', async () => {
@@ -26,16 +26,49 @@ describe('GET /api/health', () => {
 })
 
 describe('unknown API routes', () => {
-  it('answer a JSON 404', async () => {
-    const { app } = await makeTestApp()
-    const res = await app.request('/api/nothing-here', { method: 'POST' })
+  it('answer a JSON 401 without a session and a JSON 404 with one', async () => {
+    const { app, register } = await makeTestApp()
+    const anonymous = await app.request('/api/nothing-here')
+    expect(anonymous.status).toBe(401)
+    expect(await anonymous.json()).toEqual({
+      error: 'Necesitas entrar de nuevo.',
+      code: 'unauthorized',
+    })
+
+    const cookie = await register()
+    const res = await app.request('/api/nothing-here', jsonInit('POST', {}, { cookie }))
     expect(res.status).toBe(404)
     expect(res.headers.get('cache-control')).toBe('no-store')
     expect(await res.json()).toEqual({ error: 'No encontrado.', code: 'not_found' })
   })
+
+  it('refuse bodies over 256 KB', async () => {
+    const { app, register } = await makeTestApp()
+    const cookie = await register()
+    const res = await app.request(
+      '/api/nothing-here',
+      jsonInit('POST', { text: 'x'.repeat(300 * 1024) }, { cookie }),
+    )
+    expect(res.status).toBe(413)
+    expect(await res.json()).toMatchObject({ code: 'too_large' })
+  })
 })
 
 describe('loadConfig', () => {
+  it('opens sign-up unless COMPRAS_SIGNUP is closed, and ignores the dev account in production', () => {
+    expect(loadConfig({}, null).signupOpen).toBe(true)
+    expect(loadConfig({ COMPRAS_SIGNUP: ' Closed ' }, null).signupOpen).toBe(false)
+    const dev = {
+      COMPRAS_DEV_EMAIL: 'demo@compras.test',
+      COMPRAS_DEV_PASSWORD: 'compras-desarrollo',
+    }
+    expect(loadConfig(dev, null).devAccount).toEqual({
+      email: 'demo@compras.test',
+      password: 'compras-desarrollo',
+    })
+    expect(loadConfig({ ...dev, NODE_ENV: 'production' }, null).devAccount).toBeNull()
+  })
+
   it('reads the port, the mode and the database', () => {
     expect(
       loadConfig({ PORT: '4000', NODE_ENV: 'production', DATABASE_URL: ' postgres://x ' }, null),

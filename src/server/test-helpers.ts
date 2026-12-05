@@ -4,7 +4,9 @@ import type { Hono } from 'hono'
 import { onTestFinished } from 'vitest'
 import { createApp } from './app'
 import { loadConfig } from './config'
+import { type AuthLimiters, defaultAuthLimiters } from './limits'
 import { migrate } from './migrations'
+import type { AppEnv } from './routes/auth'
 import type { Sql } from './sql'
 
 type PGliteTarget = Pick<PGliteInterface, 'query' | 'exec'>
@@ -63,26 +65,68 @@ export async function makeTestDatabase(): Promise<Sql> {
   return sql
 }
 
+export const TEST_EMAIL = 'ana@example.com'
+export const TEST_PASSWORD = 'una-contrasena-de-prueba'
+/** The lowest bcrypt cost: the tests hash many passwords. */
+export const TEST_BCRYPT_COST = 4
+
 export interface TestAppOptions {
   production?: boolean
-  /** Extra environment for loadConfig. */
+  /** Extra environment for loadConfig, e.g. { COMPRAS_SIGNUP: 'closed' }. */
   env?: NodeJS.ProcessEnv
   clientDir?: string | null
+  start?: number
 }
 
 export interface TestApp {
-  app: Hono
+  app: Hono<AppEnv>
   sql: Sql
+  limiters: AuthLimiters
+  clock: { now: number }
+  /** Creates an account and returns its session cookie. */
+  register: (email?: string, password?: string) => Promise<string>
+  /** Logs in with an existing account and returns its session cookie. */
+  login: (email?: string, password?: string) => Promise<string>
 }
 
-/** The app wired for tests, over a fresh database. */
+/** The app wired for tests: fresh database, controllable clock, fresh limiters, cheap bcrypt. */
 export async function makeTestApp(options: TestAppOptions = {}): Promise<TestApp> {
+  const clock = { now: options.start ?? Date.UTC(2026, 11, 5, 12) }
   const config = loadConfig(
     { NODE_ENV: options.production ? 'production' : 'test', ...options.env },
     options.clientDir ?? null,
   )
   const sql = await makeTestDatabase()
-  return { app: createApp({ config, sql }), sql }
+  const limiters = defaultAuthLimiters()
+  const app = createApp({
+    config,
+    sql,
+    limiters,
+    now: () => clock.now,
+    bcryptCost: TEST_BCRYPT_COST,
+  })
+
+  async function register(email = TEST_EMAIL, password = TEST_PASSWORD): Promise<string> {
+    const res = await app.request('/api/auth/register', jsonInit('POST', { email, password }))
+    if (res.status !== 201) throw new Error(`register failed with ${res.status}`)
+    return sessionCookie(res)
+  }
+
+  async function login(email = TEST_EMAIL, password = TEST_PASSWORD): Promise<string> {
+    const res = await app.request('/api/auth/login', jsonInit('POST', { email, password }))
+    if (res.status !== 200) throw new Error(`login failed with ${res.status}`)
+    return sessionCookie(res)
+  }
+
+  return { app, sql, limiters, clock, register, login }
+}
+
+/** "compras_session=…" from a response's Set-Cookie, ready for a Cookie header. */
+export function sessionCookie(res: Response): string {
+  const header = res.headers.get('set-cookie') ?? ''
+  const pair = header.split(';')[0] ?? ''
+  if (!pair.startsWith('compras_session=')) throw new Error('no session cookie in response')
+  return pair
 }
 
 export function jsonInit(

@@ -7,6 +7,47 @@ import type { Sql } from './sql'
 export const MIGRATIONS: readonly string[] = [
   // 1 · pgcrypto: crypt() and gen_salt() let the owner reset a password from psql.
   'CREATE EXTENSION IF NOT EXISTS pgcrypto;',
+
+  // 2 · accounts: the email is the user name; every account has one list.
+  // Changing a password (the owner, from psql) ends every open session.
+  `CREATE TABLE users (
+     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     email          text NOT NULL UNIQUE
+                    CHECK (email <> '' AND email = lower(btrim(email))),
+     password_hash  text NOT NULL CHECK (password_hash LIKE '$2_$%'),
+     created_at     timestamptz NOT NULL DEFAULT now(),
+     last_login_at  timestamptz
+   );
+
+   CREATE TABLE sessions (
+     token_hash  text PRIMARY KEY,
+     user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+     created_at  timestamptz NOT NULL DEFAULT now(),
+     expires_at  timestamptz NOT NULL
+   );
+   CREATE INDEX sessions_by_user ON sessions (user_id);
+   CREATE INDEX sessions_by_expiry ON sessions (expires_at);
+
+   CREATE TABLE lists (
+     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     user_id     uuid NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
+     revision    bigint NOT NULL DEFAULT 0,
+     created_at  timestamptz NOT NULL DEFAULT now()
+   );
+
+   CREATE FUNCTION on_password_changed() RETURNS trigger
+   LANGUAGE plpgsql AS $$
+   BEGIN
+     DELETE FROM sessions WHERE user_id = NEW.id;
+     RETURN NEW;
+   END;
+   $$;
+
+   CREATE TRIGGER users_password_changed
+     AFTER UPDATE OF password_hash ON users
+     FOR EACH ROW
+     WHEN (OLD.password_hash IS DISTINCT FROM NEW.password_hash)
+     EXECUTE FUNCTION on_password_changed();`,
 ]
 
 // Any constant works: it only has to be the same in every copy of the app.

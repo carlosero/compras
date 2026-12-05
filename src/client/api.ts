@@ -1,0 +1,94 @@
+import type { ApiErrorBody, ApiErrorCode, CredentialsBody, SessionInfo } from '../shared/api'
+
+/** An API failure with a message that can be shown to the user as is. */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: ApiErrorCode | 'network'
+  readonly retryAfterSeconds: number | undefined
+  readonly details: string[] | undefined
+
+  constructor(status: number, body: ApiErrorBody | null, fallback: string) {
+    super(body?.error ?? fallback)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = status === 0 ? 'network' : (body?.code ?? 'server_error')
+    this.retryAfterSeconds = body?.retryAfterSeconds
+    this.details = body?.details
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null
+
+/** Called when an API request answers 401: the session is gone. */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
+function isErrorBody(value: unknown): value is ApiErrorBody {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { error?: unknown }).error === 'string'
+  )
+}
+
+export interface RequestOptions {
+  signal?: AbortSignal
+  headers?: Record<string, string>
+}
+
+/** The raw answer, for callers that need the status or headers (ETag, 304). */
+export async function send(
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+  options: RequestOptions = {},
+): Promise<Response> {
+  try {
+    return await fetch(`/api${path}`, {
+      method,
+      // Always JSON: the server rejects writes that are not (CSRF guard).
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        ...options.headers,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'same-origin',
+      signal: options.signal,
+    })
+  } catch (error) {
+    if (options.signal?.aborted) throw error
+    throw new ApiError(0, null, 'No hay conexión con el servidor.')
+  }
+}
+
+/** Turns a failed response into an ApiError (and reports a lost session). */
+export async function failure(res: Response, path: string): Promise<ApiError> {
+  const data: unknown = await res.json().catch(() => null)
+  if (res.status === 401 && !path.startsWith('/auth/')) unauthorizedHandler?.()
+  return new ApiError(
+    res.status,
+    isErrorBody(data) ? data : null,
+    `El servidor respondió con un error (${res.status}).`,
+  )
+}
+
+export async function request<T>(
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+  options: RequestOptions = {},
+): Promise<T> {
+  const res = await send(method, path, body, options)
+  if (!res.ok) throw await failure(res, path)
+  if (res.status === 204) return undefined as T
+  return (await res.json()) as T
+}
+
+export const authApi = {
+  session: () => request<SessionInfo>('GET', '/auth/session'),
+  login: (body: CredentialsBody) => request<SessionInfo>('POST', '/auth/login', body),
+  register: (body: CredentialsBody) => request<SessionInfo>('POST', '/auth/register', body),
+  logout: () => request<void>('POST', '/auth/logout'),
+}

@@ -24,6 +24,30 @@ docker build -t compras:local .
 docker run --rm -p 3200:3000 -e DATABASE_URL=postgres://compras:compras@host.docker.internal:5434/compras compras:local
 ```
 
+## Cambiar una contraseña o borrar una cuenta
+
+compras no envía correos: si alguien pierde su contraseña, el dueño le pone una nueva desde la base. En Coolify, abre la terminal de `compras-db` y entra con:
+
+```bash
+psql -n -U postgres compras
+```
+
+(`-n` apaga el historial de `psql`, para que la contraseña no quede guardada en el servidor.)
+
+Poner una contraseña nueva (de 10 a 72 caracteres, como en la app; una comilla simple se escribe doble, `''`). Cierra todas las sesiones de esa cuenta:
+
+```sql
+UPDATE users SET password_hash = crypt('la-contraseña-nueva', gen_salt('bf', 12)) WHERE email = 'persona@example.com';
+```
+
+Borrar una cuenta, con su lista, sus sesiones y sus conexiones:
+
+```sql
+DELETE FROM users WHERE email = 'persona@example.com';
+```
+
+El correo va en minúsculas, como se guarda. Cada orden responde `UPDATE 1` o `DELETE 1`; con `0`, ese correo no tiene cuenta.
+
 ## Desarrollo
 
 Requisitos: Node 24 (`.nvmrc`), npm y Docker (para el Postgres de desarrollo).
@@ -36,6 +60,8 @@ npm run dev                      # http://localhost:5173 (Vite) con el servidor 
 ```
 
 Vite reenvía `/api`, `/mcp`, `/oauth` y `/.well-known` al servidor, conservando el `Host`. Sin `DATABASE_URL` el servidor no arranca; las migraciones se aplican solas al arrancar.
+
+Al arrancar en desarrollo (nunca en producción), el servidor crea la cuenta de `COMPRAS_DEV_EMAIL` y `COMPRAS_DEV_PASSWORD` de `.env.example` si no existe. Con `COMPRAS_SIGNUP=closed` no se pueden crear cuentas nuevas.
 
 Las pruebas (`npm run check`) no necesitan Docker: usan PGlite, un Postgres en WebAssembly. Las de punta a punta (`npm run e2e`) sí: borran y vuelven a crear la base `compras_e2e` en el Postgres de `compose.yaml` en cada ejecución.
 

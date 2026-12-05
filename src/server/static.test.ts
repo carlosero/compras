@@ -54,8 +54,8 @@ describe('the built client', () => {
 
   it('keeps API errors in JSON', async () => {
     const res = await app.request('/api/nothing-here')
-    expect(res.status).toBe(404)
-    expect(await res.json()).toMatchObject({ code: 'not_found' })
+    expect(res.status).toBe(401)
+    expect(await res.json()).toMatchObject({ code: 'unauthorized' })
   })
 })
 

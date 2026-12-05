@@ -1,0 +1,89 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.md {
+  min-height: 46px;
+  padding: 0 var(--space-5);
+  font-size: var(--text-base);
+}
+
+.sm {
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  font-size: var(--text-md);
+}
+
+.block {
+  width: 100%;
+}
+
+.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+}
+
+.secondary {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--surface-2) 85%, var(--ink));
+}
+
+.danger {
+  background: var(--danger);
+  color: var(--danger-ink);
+}
+
+.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, var(--ink));
+}
+
+.ghost {
+  color: var(--danger);
+  padding-inline: var(--space-2);
+}
+
+.ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.link {
+  color: var(--accent);
+  padding-inline: var(--space-2);
+}
+
+.link:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.icon {
+  display: inline-flex;
+  font-size: 1.1em;
+  line-height: 1;
+}

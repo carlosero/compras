@@ -1,24 +1,46 @@
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import type { ApiErrorBody, HealthInfo } from '../shared/api'
 import { APP_VERSION } from '../shared/version'
+import { BCRYPT_COST } from './auth'
 import type { ServerConfig } from './config'
+import { Accounts } from './domain/accounts'
 import { describeError } from './errors'
 import { httpsOnly } from './https'
-import { ROBOTS_TXT, securityHeaders } from './security'
+import { type AuthLimiters, defaultAuthLimiters } from './limits'
+import { type AppEnv, type AuthDeps, authRoutes, loadSession, requireSession } from './routes/auth'
+import { csrfGuard, ROBOTS_TXT, securityHeaders } from './security'
 import { ping, type Sql } from './sql'
 import { mountClient } from './static'
 
 export interface AppDeps {
   config: ServerConfig
   sql: Sql
+  limiters?: AuthLimiters
+  now?: () => number
+  /** bcrypt cost; the tests lower it to stay fast. */
+  bcryptCost?: number
 }
 
-export function createApp(deps: AppDeps): Hono {
+export const MAX_BODY_BYTES = 256 * 1024
+
+export function createApp(deps: AppDeps): Hono<AppEnv> {
   const { config, sql } = deps
-  const app = new Hono()
+  const now = deps.now ?? Date.now
+  const accounts = new Accounts(sql, now)
+  const authDeps: AuthDeps = {
+    accounts,
+    limiters: deps.limiters ?? defaultAuthLimiters(),
+    signupOpen: config.signupOpen,
+    secureCookies: config.production,
+    bcryptCost: deps.bcryptCost ?? BCRYPT_COST,
+    now,
+  }
+
+  const app = new Hono<AppEnv>()
 
   app.onError((err, c) => {
-    console.error('Error inesperado al atender', c.req.method, c.req.path, err)
+    console.error('Error inesperado al atender', c.req.method, c.req.path, describeError(err))
     return c.json<ApiErrorBody>(
       { error: 'Algo salió mal en el servidor.', code: 'server_error' },
       500,
@@ -32,6 +54,18 @@ export function createApp(deps: AppDeps): Hono {
     await next()
     c.header('Cache-Control', 'no-store')
   })
+  app.use(
+    '/api/*',
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json<ApiErrorBody>(
+          { error: 'El contenido es demasiado grande.', code: 'too_large' },
+          413,
+        ),
+    }),
+  )
+  app.use('/api/*', csrfGuard())
 
   app.get('/robots.txt', (c) => c.text(ROBOTS_TXT))
 
@@ -50,6 +84,13 @@ export function createApp(deps: AppDeps): Hono {
     databaseUp = ok
     return c.json<HealthInfo>({ ok, version: APP_VERSION }, ok ? 200 : 503)
   })
+
+  // From here on, the session cookie (if any) is read once per request.
+  app.use('/api/*', loadSession(authDeps))
+  app.route('/api/auth', authRoutes(authDeps))
+
+  // Everything else under /api needs a session.
+  app.use('/api/*', requireSession())
 
   app.all('/api/*', (c) =>
     c.json<ApiErrorBody>({ error: 'No encontrado.', code: 'not_found' }, 404),
