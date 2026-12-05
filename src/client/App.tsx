@@ -1,14 +1,18 @@
 import { useEffect } from 'react'
 import { Redirect, Route, Switch, useLocation, useSearch } from 'wouter'
 import { setUnauthorizedHandler } from './api'
+import { useList } from './list/store'
 import { List } from './routes/List'
 import { Login } from './routes/Login'
 import { LoginForm } from './routes/LoginForm'
 import { Register } from './routes/Register'
+import { Settings } from './routes/Settings'
 import { safeReturnPath, useSession } from './session'
 import { Button } from './ui/Button'
 import { Dialog } from './ui/Dialog'
 import { FullPageMessage } from './ui/FullPageMessage'
+import { Toaster } from './ui/Toaster'
+import { dismissToast } from './ui/toast'
 
 export function App() {
   const status = useSession((s) => s.status)
@@ -24,6 +28,21 @@ export function App() {
     setUnauthorizedHandler(() => useSession.getState().expire())
     return () => setUnauthorizedHandler(null)
   }, [])
+
+  // The list follows the session: forgotten on leaving, resumed on coming back.
+  useEffect(
+    () =>
+      useSession.subscribe((state, previous) => {
+        if (state.status === previous.status) return
+        if (state.status === 'anonymous') {
+          useList.getState().reset()
+          dismissToast()
+        } else if (state.status === 'authenticated' && previous.status === 'expired') {
+          useList.getState().resume()
+        }
+      }),
+    [],
+  )
 
   if (status === 'loading') return <FullPageMessage busy />
   if (status === 'offline') {
@@ -61,6 +80,7 @@ export function App() {
       >
         <LoginForm fixedEmail={email} />
       </Dialog>
+      <Toaster />
     </>
   )
 }
@@ -84,6 +104,9 @@ function PrivateRoutes() {
     <Switch>
       <Route path="/">
         <List />
+      </Route>
+      <Route path="/ajustes">
+        <Settings />
       </Route>
       <Route>
         <FullPageMessage

@@ -5,13 +5,20 @@ import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 import type { SessionInfo } from '../shared/api'
 import { App } from './App'
-import { request } from './api'
+import { useList } from './list/store'
 import { safeReturnPath, useSession } from './session'
-import { jsonResponse, mockApi } from './test/fetch'
+import { type Handler, jsonResponse, mockApi } from './test/fetch'
+import { fakeListServer } from './test/listServer'
+import { dismissToast } from './ui/toast'
 
 const EMAIL = 'ana@example.com'
 const anonymous: SessionInfo = { authenticated: false, user: null, signupOpen: true }
 const loggedIn: SessionInfo = { authenticated: true, user: { email: EMAIL }, signupOpen: true }
+const unauthorized = () =>
+  jsonResponse({ error: 'Necesitas entrar de nuevo.', code: 'unauthorized' }, 401)
+
+/** The list screen is there, with the list of the account. */
+const findList = () => screen.findByLabelText('Añadir a la lista')
 
 function renderAt(path: string) {
   const location = memoryLocation({ path, record: true })
@@ -25,9 +32,12 @@ function renderAt(path: string) {
 
 beforeEach(() => {
   useSession.setState({ status: 'loading', user: null, signupOpen: true })
+  useList.getState().reset()
+  dismissToast()
 })
 
 afterEach(() => {
+  useList.getState().reset()
   vi.unstubAllGlobals()
 })
 
@@ -45,11 +55,12 @@ describe('session guard', () => {
     const { calls } = mockApi({
       'GET /api/auth/session': () => jsonResponse(anonymous),
       'POST /api/auth/login': () => jsonResponse(loggedIn),
+      ...fakeListServer().routes,
     })
     const location = renderAt('/entrar')
     await userEvent.type(await screen.findByLabelText('Correo'), EMAIL)
     await userEvent.type(screen.getByLabelText('Contraseña'), 'mi-clave-larga{Enter}')
-    expect(await screen.findByText(EMAIL)).toBeInTheDocument()
+    expect(await findList()).toBeInTheDocument()
     expect(calls.find((c) => c.key === 'POST /api/auth/login')?.body).toEqual({
       email: EMAIL,
       password: 'mi-clave-larga',
@@ -61,11 +72,12 @@ describe('session guard', () => {
     mockApi({
       'GET /api/auth/session': () => jsonResponse(anonymous),
       'POST /api/auth/login': () => jsonResponse(loggedIn),
+      ...fakeListServer().routes,
     })
     const location = renderAt('/entrar?next=https%3A%2F%2Fevil.example')
     await userEvent.type(await screen.findByLabelText('Correo'), EMAIL)
     await userEvent.type(screen.getByLabelText('Contraseña'), 'mi-clave-larga{Enter}')
-    await screen.findByText(EMAIL)
+    await findList()
     expect(location.history.at(-1)).toBe('/')
   })
 
@@ -101,15 +113,41 @@ describe('session guard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Espera 10 minutos')
   })
 
-  it('logs out with «Salir»', async () => {
+  it('logs out with «Salir» in the menu, and forgets the list', async () => {
+    const server = fakeListServer()
     const { calls } = mockApi({
       'GET /api/auth/session': () => jsonResponse(loggedIn),
       'POST /api/auth/logout': () => new Response(null, { status: 204 }),
+      ...server.routes,
     })
     renderAt('/')
-    await userEvent.click(await screen.findByRole('button', { name: 'Salir' }))
+    await userEvent.type(await findList(), 'pan{Enter}')
+    await vi.waitFor(() => expect(server.state.items).toHaveLength(1))
+    await userEvent.click(screen.getByRole('button', { name: 'Menú' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Salir' }))
     expect(await screen.findByLabelText('Correo')).toBeInTheDocument()
     expect(calls.map((c) => c.key)).toContain('POST /api/auth/logout')
+    expect(useList.getState()).toMatchObject({ status: 'idle', items: [] })
+  })
+
+  it('shows the account in «Ajustes», which also logs out', async () => {
+    mockApi({
+      'GET /api/auth/session': () => jsonResponse(loggedIn),
+      'POST /api/auth/logout': () => new Response(null, { status: 204 }),
+      ...fakeListServer().routes,
+    })
+    const location = renderAt('/ajustes')
+    expect(await screen.findByRole('heading', { name: 'Ajustes' })).toBeInTheDocument()
+    expect(document.title).toBe('Ajustes · Compras')
+    expect(screen.getByText(EMAIL)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('link', { name: 'Lista' }))
+    expect(await findList()).toBeInTheDocument()
+    expect(location.history.at(-1)).toBe('/')
+
+    location.navigate('/ajustes')
+    await userEvent.click(await screen.findByRole('button', { name: 'Salir' }))
+    expect(await screen.findByLabelText('Correo')).toBeInTheDocument()
   })
 
   it('says when the server cannot be reached, and retries', async () => {
@@ -168,12 +206,13 @@ describe('«Crear cuenta»', () => {
     const { calls } = mockApi({
       'GET /api/auth/session': () => jsonResponse(anonymous),
       'POST /api/auth/register': () => jsonResponse(loggedIn, 201),
+      ...fakeListServer().routes,
     })
     const location = renderAt('/registro')
     await userEvent.type(await screen.findByLabelText('Correo'), EMAIL)
     await userEvent.type(screen.getByLabelText('Contraseña'), 'una-clave-larga')
     await userEvent.type(screen.getByLabelText('Repite la contraseña'), 'una-clave-larga{Enter}')
-    expect(await screen.findByText(EMAIL)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Tu lista está vacía' })).toBeInTheDocument()
     expect(calls.find((c) => c.key === 'POST /api/auth/register')?.body).toEqual({
       email: EMAIL,
       password: 'una-clave-larga',
@@ -228,17 +267,26 @@ describe('safeReturnPath', () => {
 
 describe('expired session', () => {
   it('keeps the page and asks only for the password of the same account', async () => {
+    const server = fakeListServer()
+    let ended = false
     const { calls } = mockApi({
       'GET /api/auth/session': () => jsonResponse(loggedIn),
-      'GET /api/list': () =>
-        jsonResponse({ error: 'Necesitas entrar de nuevo.', code: 'unauthorized' }, 401),
-      'POST /api/auth/login': () => jsonResponse(loggedIn),
+      'POST /api/auth/login': () => {
+        ended = false
+        return jsonResponse(loggedIn)
+      },
+      ...server.routes,
+      'POST /api/items': (init, url) =>
+        ended ? unauthorized() : (server.routes['POST /api/items'] as Handler)(init, url),
     })
     renderAt('/')
-    expect(await screen.findByRole('button', { name: 'Salir' })).toBeInTheDocument()
-    await request('GET', '/list').catch(() => {})
+    await findList()
+    ended = true
+    await userEvent.type(screen.getByLabelText('Añadir a la lista'), 'pan{Enter}')
     const dialog = await screen.findByRole('dialog', { name: 'Tu sesión terminó' })
-    expect(screen.getByRole('button', { name: 'Salir', hidden: true })).toBeInTheDocument()
+    // The page stays behind, with what was pending.
+    expect(screen.getByRole('checkbox', { name: 'Pan', hidden: true })).toBeInTheDocument()
+    expect(server.state.items).toEqual([])
     expect(within(dialog).getByText(EMAIL)).toBeInTheDocument()
     expect(within(dialog).queryByLabelText('Correo')).not.toBeInTheDocument()
     await userEvent.type(within(dialog).getByLabelText('Contraseña'), 'mi-clave-larga{Enter}')
@@ -249,18 +297,17 @@ describe('expired session', () => {
       email: EMAIL,
       password: 'mi-clave-larga',
     })
+    // Back in: what was pending goes now.
+    await vi.waitFor(() => expect(server.state.items.map((i) => i.name)).toEqual(['Pan']))
   })
 
   it('can switch to another account instead', async () => {
     mockApi({
       'GET /api/auth/session': () => jsonResponse(loggedIn),
-      'GET /api/list': () =>
-        jsonResponse({ error: 'Necesitas entrar de nuevo.', code: 'unauthorized' }, 401),
+      'GET /api/list': unauthorized,
       'POST /api/auth/logout': () => new Response(null, { status: 204 }),
     })
     renderAt('/')
-    await screen.findByRole('button', { name: 'Salir' })
-    await request('GET', '/list').catch(() => {})
     const dialog = await screen.findByRole('dialog', { name: 'Tu sesión terminó' })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Entrar con otra cuenta' }))
     expect(await screen.findByLabelText('Correo')).toHaveValue('')

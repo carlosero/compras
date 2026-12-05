@@ -1,0 +1,294 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Router } from 'wouter'
+import { memoryLocation } from 'wouter/memory-location'
+import type { Item } from '../../shared/item'
+import { useList } from '../list/store'
+import { type Handler, mockApi } from '../test/fetch'
+import { fakeListServer } from '../test/listServer'
+import { Toaster } from '../ui/Toaster'
+import { dismissToast } from '../ui/toast'
+import { List } from './List'
+
+const T0 = Date.UTC(2026, 11, 5, 12)
+const BOUGHT_AT = new Date(T0 + 60_000).toISOString()
+let arrivals = 0
+
+function item(id: string, name: string, extra: Partial<Item> = {}): Item {
+  const createdAt = new Date(T0 + ++arrivals).toISOString()
+  return {
+    id,
+    name,
+    quantity: '',
+    section: 'aisles',
+    boughtAt: null,
+    createdAt,
+    updatedAt: createdAt,
+    ...extra,
+  }
+}
+
+const offline: Handler = () => Promise.reject(new TypeError('Failed to fetch'))
+
+function setup(
+  items: Item[] = [],
+  routes: (server: ReturnType<typeof fakeListServer>) => Record<string, Handler> = () => ({}),
+) {
+  const server = fakeListServer(items)
+  const api = mockApi({ ...server.routes, ...routes(server) })
+  const location = memoryLocation({ path: '/', record: true })
+  const user = userEvent.setup()
+  render(
+    <Router hook={location.hook}>
+      <List />
+      <Toaster />
+    </Router>,
+  )
+  return { server, api, location, user }
+}
+
+const names = (container: HTMLElement = document.body) =>
+  within(container)
+    .queryAllByRole('checkbox')
+    .map((row) => row.getAttribute('aria-label'))
+
+const section = (heading: string) =>
+  screen.getByRole('heading', { name: heading }).closest('section') as HTMLElement
+
+beforeEach(() => {
+  useList.getState().reset()
+  dismissToast()
+})
+
+afterEach(() => {
+  useList.getState().reset()
+  vi.unstubAllGlobals()
+})
+
+describe('the list screen', () => {
+  it('invites to add the first things, and adds several at once', async () => {
+    const { server, user } = setup()
+    expect(await screen.findByRole('heading', { name: 'Tu lista está vacía' })).toBeInTheDocument()
+    expect(screen.getByText('Nada por comprar')).toBeInTheDocument()
+
+    const field = screen.getByLabelText('Añadir a la lista')
+    await user.type(field, 'leche, 2 aguacates{Enter}')
+    expect(field).toHaveValue('')
+    // Until the list learns sections (#7), what is new goes to Pasillos.
+    expect(names(section('Pasillos · 2'))).toEqual(['Leche', 'Aguacates, 2'])
+    expect(screen.getByText('2 por comprar')).toBeInTheDocument()
+    await vi.waitFor(() =>
+      expect(server.state.items.map((i) => [i.name, i.quantity])).toEqual([
+        ['Leche', ''],
+        ['Aguacates', '2'],
+      ]),
+    )
+  })
+
+  it('shows the sections in the order of the store, without the empty ones', async () => {
+    setup([
+      item('a', 'Café'),
+      item('b', 'Leche', { section: 'dairy' }),
+      item('c', 'Aguacates', { section: 'produce', quantity: '2' }),
+    ])
+    await screen.findByText('3 por comprar')
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Produce · 1',
+      'Dairy · 1',
+      'Pasillos · 1',
+    ])
+  })
+
+  it('tells when something was already there', async () => {
+    const { user } = setup([item('a', 'Leche')])
+    await user.type(await screen.findByLabelText('Añadir a la lista'), 'leches, pan{Enter}')
+    expect(
+      screen.getByText('Añadido a Pasillos: Pan · Leche ya estaba en la lista'),
+    ).toBeInTheDocument()
+    expect(names()).toEqual(['Leche', 'Pan'])
+  })
+
+  it('marks in the store and unmarks', async () => {
+    const { server, user } = setup([item('a', 'Leche'), item('b', 'Pan')])
+    await user.click(await screen.findByRole('checkbox', { name: 'Leche' }))
+    // What is bought goes down to «Comprado», folded.
+    expect(names()).toEqual(['Pan'])
+    expect(screen.getByText('1 por comprar')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Comprado · 1' }))
+    expect(screen.getByRole('checkbox', { name: 'Leche' })).toBeChecked()
+    await user.click(screen.getByRole('checkbox', { name: 'Pan' }))
+    expect(screen.getByText('No te falta nada.')).toBeInTheDocument()
+    expect(screen.getByText('Nada por comprar')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('checkbox', { name: 'Leche' }))
+    expect(screen.getByRole('checkbox', { name: 'Leche' })).not.toBeChecked()
+    await vi.waitFor(() =>
+      expect(server.state.items.map((i) => [i.name, i.boughtAt !== null])).toEqual([
+        ['Leche', false],
+        ['Pan', true],
+      ]),
+    )
+  })
+
+  it('keeps the keyboard in place: marking moves the focus to the next row', async () => {
+    const { user } = setup([item('a', 'Leche'), item('b', 'Pan'), item('c', 'Café')])
+    ;(await screen.findByRole('checkbox', { name: 'Leche' })).focus()
+    await user.keyboard(' ')
+    expect(screen.getByRole('checkbox', { name: 'Pan' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('checkbox', { name: 'Café' })).toHaveFocus()
+    await user.keyboard(' ')
+    // Nothing left to buy: the focus goes to «Comprado».
+    expect(screen.getByRole('button', { name: 'Comprado · 3' })).toHaveFocus()
+  })
+
+  it('edits the name, the quantity and the section in the sheet', async () => {
+    const { server, user } = setup([item('a', 'Leche'), item('b', 'Pan')])
+    await user.click(await screen.findByRole('button', { name: 'Editar Leche' }))
+    const sheet = screen.getByRole('dialog', { name: 'Editar Leche' })
+    await user.type(within(sheet).getByLabelText('Cantidad'), '1 galón')
+    expect(within(sheet).getByRole('button', { name: 'Pasillos' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await user.click(within(sheet).getByRole('button', { name: 'Dairy' }))
+    await user.click(within(sheet).getByRole('button', { name: 'Listo' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(names(section('Dairy · 1'))).toEqual(['Leche, 1 galón'])
+    expect(names(section('Pasillos · 1'))).toEqual(['Pan'])
+    await vi.waitFor(() =>
+      expect(server.state.items[0]).toMatchObject({ quantity: '1 galón', section: 'dairy' }),
+    )
+  })
+
+  it('does not take a name that is already in the list', async () => {
+    const { server, user } = setup([item('a', 'Leche'), item('b', 'Pan')])
+    await user.click(await screen.findByRole('button', { name: 'Editar Pan' }))
+    const sheet = screen.getByRole('dialog', { name: 'Editar Pan' })
+    const name = within(sheet).getByLabelText('Nombre')
+    await user.clear(name)
+    await user.click(within(sheet).getByRole('button', { name: 'Listo' }))
+    expect(within(sheet).getByRole('alert')).toHaveTextContent('Escribe un nombre.')
+
+    await user.type(name, 'leches')
+    await user.click(within(sheet).getByRole('button', { name: 'Listo' }))
+    expect(within(sheet).getByRole('alert')).toHaveTextContent('Ya hay «Leches» en la lista.')
+    expect(server.state.items.map((i) => i.name)).toEqual(['Leche', 'Pan'])
+  })
+
+  it('closes the sheet without saving', async () => {
+    const { user } = setup([item('a', 'Leche')])
+    await user.click(await screen.findByRole('button', { name: 'Editar Leche' }))
+    await user.type(screen.getByLabelText('Cantidad'), '3')
+    // What the browser does on Escape (jsdom does not).
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(names()).toEqual(['Leche'])
+  })
+
+  it('deletes, and «Deshacer» brings it back to its place', async () => {
+    const { server, user } = setup([item('a', 'Leche'), item('b', 'Pan'), item('c', 'Café')])
+    await user.click(await screen.findByRole('button', { name: 'Editar Pan' }))
+    await user.click(screen.getByRole('button', { name: 'Borrar' }))
+    expect(names()).toEqual(['Leche', 'Café'])
+    expect(screen.getByText('Borrado')).toBeInTheDocument()
+    await vi.waitFor(() => expect(server.state.items).toHaveLength(2))
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    expect(names()).toEqual(['Leche', 'Pan', 'Café'])
+    await vi.waitFor(() =>
+      expect(server.state.items.map((i) => i.name)).toEqual(['Leche', 'Pan', 'Café']),
+    )
+  })
+
+  it('removes what is bought, with «Deshacer»', async () => {
+    const { server, user } = setup([
+      item('a', 'Leche', { boughtAt: BOUGHT_AT }),
+      item('b', 'Pan', { boughtAt: BOUGHT_AT }),
+      item('c', 'Café'),
+    ])
+    await user.click(await screen.findByRole('button', { name: 'Quitar comprados' }))
+    expect(screen.getByText('2 quitados')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Comprado/ })).not.toBeInTheDocument()
+    await vi.waitFor(() => expect(server.state.items.map((i) => i.name)).toEqual(['Café']))
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    expect(screen.getByRole('button', { name: 'Comprado · 2' })).toBeInTheDocument()
+    await vi.waitFor(() => expect(server.state.items).toHaveLength(3))
+    expect(server.state.items.every((i) => i.name === 'Café' || i.boughtAt === BOUGHT_AT)).toBe(
+      true,
+    )
+  })
+
+  it('empties the list after asking, with «Deshacer»', async () => {
+    const { server, user } = setup([item('a', 'Leche'), item('b', 'Pan', { boughtAt: BOUGHT_AT })])
+    await user.click(await screen.findByRole('button', { name: 'Menú' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Vaciar la lista' }))
+    const confirm = screen.getByRole('alertdialog', { name: '¿Vaciar la lista?' })
+    expect(confirm).toHaveAccessibleDescription(
+      'Se borran los 2 artículos, pendientes y comprados.',
+    )
+    await user.click(within(confirm).getByRole('button', { name: 'Cancelar' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(server.state.items).toHaveLength(2)
+
+    await user.click(screen.getByRole('button', { name: 'Menú' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Vaciar la lista' }))
+    await user.click(screen.getByRole('button', { name: 'Vaciar' }))
+    expect(screen.getByRole('heading', { name: 'Tu lista está vacía' })).toBeInTheDocument()
+    expect(screen.getByText('Lista vaciada')).toBeInTheDocument()
+    await vi.waitFor(() => expect(server.state.items).toEqual([]))
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    expect(names()).toEqual(['Leche'])
+    expect(screen.getByRole('button', { name: 'Comprado · 1' })).toBeInTheDocument()
+    await vi.waitFor(() => expect(server.state.items).toHaveLength(2))
+  })
+
+  it('cannot empty a list that is already empty', async () => {
+    const { user } = setup()
+    await screen.findByRole('heading', { name: 'Tu lista está vacía' })
+    await user.click(screen.getByRole('button', { name: 'Menú' }))
+    expect(screen.getByRole('menuitem', { name: 'Vaciar la lista' })).toBeDisabled()
+  })
+
+  it('goes to «Ajustes» from the menu', async () => {
+    const { location, user } = setup()
+    await user.click(await screen.findByRole('button', { name: 'Menú' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Ajustes' }))
+    expect(location.history.at(-1)).toBe('/ajustes')
+  })
+
+  it('keeps the changes while there is no connection, and says so', async () => {
+    let online = true
+    const { server, user } = setup([], (fake) => ({
+      'POST /api/items': (init, url) =>
+        online ? (fake.routes['POST /api/items'] as Handler)(init, url) : offline(init, url),
+    }))
+    await screen.findByRole('heading', { name: 'Tu lista está vacía' })
+    online = false
+    await user.type(screen.getByLabelText('Añadir a la lista'), 'pan{Enter}')
+    expect(await screen.findByText('Sin conexión · 1 cambio por enviar')).toBeInTheDocument()
+    expect(names()).toEqual(['Pan'])
+
+    online = true
+    window.dispatchEvent(new Event('online'))
+    await vi.waitFor(() => expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument())
+    expect(server.state.items.map((i) => i.name)).toEqual(['Pan'])
+  })
+
+  it('says when the list cannot be loaded, and retries', async () => {
+    let online = false
+    const { user } = setup([item('a', 'Leche')], (fake) => ({
+      'GET /api/list': (init, url) =>
+        online ? (fake.routes['GET /api/list'] as Handler)(init, url) : offline(init, url),
+    }))
+    expect(await screen.findByText('No se pudo cargar la lista.')).toBeInTheDocument()
+    online = true
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(await screen.findByRole('checkbox', { name: 'Leche' })).toBeInTheDocument()
+  })
+})

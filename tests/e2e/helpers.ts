@@ -18,10 +18,21 @@ export async function ensureAccount(page: Page, email = E2E_EMAIL): Promise<void
   await page.request.post('/api/auth/logout', { headers })
 }
 
-/** The page shows the list of the account `email`. */
+/** The page shows the list, and the session is the one of `email`. */
 export async function expectSignedIn(page: Page, email: string): Promise<void> {
   await expect(page).toHaveURL(/\/$/)
-  await expect(page.getByText(email)).toBeVisible()
+  await expect(page.getByLabel('Añadir a la lista')).toBeVisible()
+  const session = await page.evaluate(() =>
+    fetch('/api/auth/session').then((res) => res.json() as Promise<{ user: { email: string } }>),
+  )
+  expect(session.user.email).toBe(email)
+}
+
+/** «Salir», from the menu of the list. */
+export async function logout(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Menú' }).click()
+  await page.getByRole('menuitem', { name: 'Salir' }).click()
+  await expect(page).toHaveURL(/\/entrar$/)
 }
 
 /** Logs in through «Entrar» with a test account (created if needed). */

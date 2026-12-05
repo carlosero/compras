@@ -1,0 +1,63 @@
+.region {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(22px + env(safe-area-inset-bottom));
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--space-3);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  min-height: 48px;
+  padding: 6px 6px 6px 18px;
+  border-radius: var(--radius-full);
+  background: var(--toast);
+  color: var(--toast-ink);
+  font-size: var(--text-md);
+  box-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  animation: rise var(--duration-base) var(--ease-out);
+}
+
+.plain {
+  padding-right: 18px;
+}
+
+.action {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--toast-ink);
+  font-size: var(--text-md);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.action:hover {
+  background: color-mix(in srgb, var(--toast-ink) 14%, transparent);
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--toast-ink);
+  outline-offset: 1px;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

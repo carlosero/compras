@@ -1,4 +1,14 @@
 import type { ApiErrorBody, ApiErrorCode, CredentialsBody, SessionInfo } from '../shared/api'
+import type {
+  AddItemInput,
+  AddItemsResponse,
+  ClearListResponse,
+  ClearScope,
+  ListSnapshot,
+  RemoveItemResponse,
+  UpdateItemBody,
+  UpdateItemResponse,
+} from '../shared/item'
 
 /** An API failure with a message that can be shown to the user as is. */
 export class ApiError extends Error {
@@ -91,4 +101,21 @@ export const authApi = {
   login: (body: CredentialsBody) => request<SessionInfo>('POST', '/auth/login', body),
   register: (body: CredentialsBody) => request<SessionInfo>('POST', '/auth/register', body),
   logout: () => request<void>('POST', '/auth/logout'),
+}
+
+export const listApi = {
+  /** The list, or null when it has not changed since `revision` (304). */
+  async get(revision?: number): Promise<ListSnapshot | null> {
+    const headers: Record<string, string> =
+      revision === undefined ? {} : { 'if-none-match': `"${revision}"` }
+    const res = await send('GET', '/list', undefined, { headers })
+    if (res.status === 304) return null
+    if (!res.ok) throw await failure(res, '/list')
+    return (await res.json()) as ListSnapshot
+  },
+  add: (items: AddItemInput[]) => request<AddItemsResponse>('POST', '/items', { items }),
+  update: (id: string, patch: UpdateItemBody) =>
+    request<UpdateItemResponse>('PATCH', `/items/${id}`, patch),
+  remove: (id: string) => request<RemoveItemResponse>('DELETE', `/items/${id}`),
+  clear: (scope: ClearScope) => request<ClearListResponse>('POST', '/list/clear', { scope }),
 }

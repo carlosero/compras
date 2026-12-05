@@ -5,10 +5,12 @@ import { APP_VERSION } from '../shared/version'
 import { BCRYPT_COST } from './auth'
 import type { ServerConfig } from './config'
 import { Accounts } from './domain/accounts'
+import { Lists } from './domain/list'
 import { describeError } from './errors'
 import { httpsOnly } from './https'
 import { type AuthLimiters, defaultAuthLimiters } from './limits'
 import { type AppEnv, type AuthDeps, authRoutes, loadSession, requireSession } from './routes/auth'
+import { listRoutes } from './routes/list'
 import { csrfGuard, ROBOTS_TXT, securityHeaders } from './security'
 import { ping, type Sql } from './sql'
 import { mountClient } from './static'
@@ -28,6 +30,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   const { config, sql } = deps
   const now = deps.now ?? Date.now
   const accounts = new Accounts(sql, now)
+  const lists = new Lists(sql, now)
   const authDeps: AuthDeps = {
     accounts,
     limiters: deps.limiters ?? defaultAuthLimiters(),
@@ -91,6 +94,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   // Everything else under /api needs a session.
   app.use('/api/*', requireSession())
+  app.route('/api', listRoutes(lists))
 
   app.all('/api/*', (c) =>
     c.json<ApiErrorBody>({ error: 'No encontrado.', code: 'not_found' }, 404),

@@ -1,0 +1,295 @@
+import { randomUUID } from 'node:crypto'
+import {
+  type AddItemEntry,
+  type AddItemsResponse,
+  type AddResult,
+  type ClearListResponse,
+  type ClearScope,
+  type Item,
+  type ItemPatch,
+  type ListSnapshot,
+  MAX_ITEMS_PER_LIST,
+  planAdd,
+  type RemoveItemResponse,
+  type UpdateItemResponse,
+} from '../../shared/item'
+import { DEFAULT_SECTION, type SectionId } from '../../shared/sections'
+import { itemKey } from '../../shared/text'
+import type { Sql } from '../sql'
+
+interface ItemRow {
+  id: string
+  list_id: string
+  name: string
+  name_key: string
+  quantity: string
+  section: SectionId
+  bought_at: Date | string | null
+  created_at: Date | string
+  updated_at: Date | string
+}
+
+const COLUMNS = 'id, list_id, name, name_key, quantity, section, bought_at, created_at, updated_at'
+
+function iso(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(value)).toISOString()
+}
+
+function toItem(row: ItemRow): Item {
+  return {
+    id: row.id,
+    name: row.name,
+    quantity: row.quantity,
+    section: row.section,
+    boughtAt: row.bought_at === null ? null : iso(row.bought_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  }
+}
+
+class ListFullError extends Error {}
+
+/**
+ * Everything that changes a list, for the API and the MCP alike. Every change
+ * locks the list row, so the changes of one list happen one after another, and
+ * raises its revision when it changed something.
+ */
+export class Lists {
+  constructor(
+    private readonly sql: Sql,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  private timestamp(): string {
+    return new Date(this.now()).toISOString()
+  }
+
+  /** A time sent by a client, never later than now. */
+  private notAfterNow(value: string): string {
+    const time = Date.parse(value)
+    return new Date(Math.min(time, this.now())).toISOString()
+  }
+
+  /** The revision alone: enough to answer «nothing changed». */
+  async revision(listId: string): Promise<number> {
+    const [list] = await this.sql.query<{ revision: string | number }>(
+      'SELECT revision FROM lists WHERE id = $1',
+      [listId],
+    )
+    if (!list) throw new Error(`List ${listId} does not exist`)
+    return Number(list.revision)
+  }
+
+  /** The whole list, in order of arrival, together with its revision. */
+  async snapshot(listId: string): Promise<ListSnapshot> {
+    return this.sql.transaction(async (tx) => {
+      // FOR SHARE waits for a change in progress and holds the next one back
+      // until both reads are done, so the items match the revision.
+      const [list] = await tx.query<{ revision: string | number }>(
+        'SELECT revision FROM lists WHERE id = $1 FOR SHARE',
+        [listId],
+      )
+      if (!list) throw new Error(`List ${listId} does not exist`)
+      const rows = await tx.query<ItemRow>(
+        `SELECT ${COLUMNS} FROM items WHERE list_id = $1 ORDER BY created_at, id`,
+        [listId],
+      )
+      return { revision: Number(list.revision), items: rows.map(toItem) }
+    })
+  }
+
+  /** Runs `fn` with the list locked and raises the revision if it changed something. */
+  private change<T>(
+    listId: string,
+    fn: (tx: Sql) => Promise<{ changed: boolean; value: T }>,
+  ): Promise<{ revision: number; value: T }> {
+    return this.sql.transaction(async (tx) => {
+      const [list] = await tx.query<{ revision: string | number }>(
+        'SELECT revision FROM lists WHERE id = $1 FOR UPDATE',
+        [listId],
+      )
+      if (!list) throw new Error(`List ${listId} does not exist`)
+      const { changed, value } = await fn(tx)
+      if (!changed) return { revision: Number(list.revision), value }
+      const [bumped] = await tx.query<{ revision: string | number }>(
+        'UPDATE lists SET revision = revision + 1 WHERE id = $1 RETURNING revision',
+        [listId],
+      )
+      return { revision: Number(bumped?.revision), value }
+    })
+  }
+
+  /**
+   * Adds several items in order. A name already in the list is not repeated
+   * (see planAdd). A known id is a retry: it changes nothing. All or nothing:
+   * past 500 items, none is added.
+   */
+  async addItems(listId: string, entries: AddItemEntry[]): Promise<AddItemsResponse | 'list_full'> {
+    try {
+      const { revision, value } = await this.change(listId, async (tx) => {
+        const [stats] = await tx.query<{ n: number; last: Date | string | null }>(
+          'SELECT count(*)::int AS n, max(created_at) AS last FROM items WHERE list_id = $1',
+          [listId],
+        )
+        let count = Number(stats?.n ?? 0)
+        // The order of arrival: every new item comes at least a millisecond
+        // after the last one, whatever the clock says.
+        let nextArrival = Math.max(this.now(), stats?.last ? Date.parse(iso(stats.last)) + 1 : 0)
+        let changed = false
+        const now = this.timestamp()
+        const results: AddResult[] = []
+
+        for (const entry of entries) {
+          let id = entry.id
+          if (id) {
+            const [byId] = await tx.query<ItemRow>(`SELECT ${COLUMNS} FROM items WHERE id = $1`, [
+              id,
+            ])
+            if (byId?.list_id === listId) {
+              results.push({ item: toItem(byId), outcome: 'unchanged' })
+              continue
+            }
+            // An id taken in another list is never revealed or touched: use a new one.
+            if (byId) id = undefined
+          }
+
+          const key = itemKey(entry.name)
+          const [byKey] = await tx.query<ItemRow>(
+            `SELECT ${COLUMNS} FROM items WHERE list_id = $1 AND name_key = $2`,
+            [listId, key],
+          )
+          if (byKey) {
+            const existing = toItem(byKey)
+            const plan = planAdd(existing, entry.quantity ?? '')
+            if (plan.outcome === 'unchanged') {
+              results.push({ item: existing, outcome: 'unchanged' })
+              continue
+            }
+            const [row] = await tx.query<ItemRow>(
+              `UPDATE items SET quantity = $3, bought_at = NULL, updated_at = $4
+               WHERE list_id = $1 AND id = $2
+               RETURNING ${COLUMNS}`,
+              [listId, byKey.id, plan.quantity, now],
+            )
+            if (!row) throw new Error('UPDATE returned no item')
+            results.push({ item: toItem(row), outcome: plan.outcome })
+            changed = true
+            continue
+          }
+
+          if (count >= MAX_ITEMS_PER_LIST) throw new ListFullError()
+          const [row] = await tx.query<ItemRow>(
+            `INSERT INTO items
+               (id, list_id, name, name_key, quantity, section, bought_at, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             RETURNING ${COLUMNS}`,
+            [
+              id ?? randomUUID(),
+              listId,
+              entry.name,
+              key,
+              entry.quantity ?? '',
+              entry.section ?? DEFAULT_SECTION,
+              entry.boughtAt ? this.notAfterNow(entry.boughtAt) : null,
+              entry.createdAt
+                ? this.notAfterNow(entry.createdAt)
+                : new Date(nextArrival++).toISOString(),
+              now,
+            ],
+          )
+          if (!row) throw new Error('INSERT returned no item')
+          results.push({ item: toItem(row), outcome: 'added' })
+          count++
+          changed = true
+        }
+        return { changed, value: results }
+      })
+      return { revision, results: value }
+    } catch (error) {
+      if (error instanceof ListFullError) return 'list_full'
+      throw error
+    }
+  }
+
+  /** Renames, changes the quantity or the section, or marks as bought or pending. */
+  async updateItem(
+    listId: string,
+    id: string,
+    patch: ItemPatch,
+  ): Promise<UpdateItemResponse | 'not_found' | 'name_taken'> {
+    const { revision, value } = await this.change(
+      listId,
+      async (tx): Promise<{ changed: boolean; value: Item | 'not_found' | 'name_taken' }> => {
+        const [current] = await tx.query<ItemRow>(
+          `SELECT ${COLUMNS} FROM items WHERE list_id = $1 AND id = $2`,
+          [listId, id],
+        )
+        if (!current) return { changed: false, value: 'not_found' }
+
+        const name = patch.name ?? current.name
+        const key = itemKey(name)
+        if (key !== current.name_key) {
+          const [other] = await tx.query<{ id: string }>(
+            'SELECT id FROM items WHERE list_id = $1 AND name_key = $2',
+            [listId, key],
+          )
+          if (other) return { changed: false, value: 'name_taken' }
+        }
+
+        const before = toItem(current)
+        const quantity = patch.quantity ?? before.quantity
+        const section = patch.section ?? before.section
+        const boughtAt =
+          patch.bought === undefined
+            ? before.boughtAt
+            : patch.bought
+              ? (before.boughtAt ?? this.timestamp())
+              : null
+        if (
+          name === before.name &&
+          quantity === before.quantity &&
+          section === before.section &&
+          boughtAt === before.boughtAt
+        ) {
+          return { changed: false, value: before }
+        }
+
+        const [row] = await tx.query<ItemRow>(
+          `UPDATE items
+           SET name = $3, name_key = $4, quantity = $5, section = $6, bought_at = $7, updated_at = $8
+           WHERE list_id = $1 AND id = $2
+           RETURNING ${COLUMNS}`,
+          [listId, id, name, key, quantity, section, boughtAt, this.timestamp()],
+        )
+        if (!row) throw new Error('UPDATE returned no item')
+        return { changed: true, value: toItem(row) }
+      },
+    )
+    return typeof value === 'string' ? value : { revision, item: value }
+  }
+
+  /** Removes an item; removing one that is not there is not an error. */
+  async removeItem(listId: string, id: string): Promise<RemoveItemResponse> {
+    const { revision } = await this.change(listId, async (tx) => {
+      const rows = await tx.query<{ id: string }>(
+        'DELETE FROM items WHERE list_id = $1 AND id = $2 RETURNING id',
+        [listId, id],
+      )
+      return { changed: rows.length > 0, value: null }
+    })
+    return { revision }
+  }
+
+  /** Removes what is bought, or everything. */
+  async clear(listId: string, scope: ClearScope): Promise<ClearListResponse> {
+    const onlyBought = scope === 'bought' ? 'AND bought_at IS NOT NULL' : ''
+    const { revision, value } = await this.change(listId, async (tx) => {
+      const rows = await tx.query<{ id: string }>(
+        `DELETE FROM items WHERE list_id = $1 ${onlyBought} RETURNING id`,
+        [listId],
+      )
+      return { changed: rows.length > 0, value: rows.length }
+    })
+    return { revision, removed: value }
+  }
+}

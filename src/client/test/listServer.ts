@@ -1,0 +1,73 @@
+import type { AddItemInput, ClearScope, Item, ItemPatch } from '../../shared/item'
+import { applyOp, describeAdd, type ListOp, nameTaken } from '../list/ops'
+import { type Handler, jsonResponse } from './fetch'
+
+const body = (init: RequestInit | undefined): unknown => JSON.parse(String(init?.body ?? '{}'))
+const lastSegment = (url: string) =>
+  decodeURIComponent(new URL(url, 'http://localhost').pathname.split('/').pop() ?? '')
+
+/** A list server in memory with the same rules as the real one, as routes for mockApi. */
+export function fakeListServer(items: Item[] = []) {
+  const state = { revision: 0, items }
+  let ids = 0
+
+  /** Applies a change; returns the items as they were before it. */
+  function change(op: ListOp): Item[] {
+    const before = state.items
+    state.items = applyOp(before, op)
+    if (JSON.stringify(before) !== JSON.stringify(state.items)) state.revision++
+    return before
+  }
+
+  const routes: Record<string, Handler> = {
+    'GET /api/list': () =>
+      jsonResponse({ revision: state.revision, items: state.items }, 200, {
+        etag: `"${state.revision}"`,
+      }),
+    'POST /api/items': (init) => {
+      const { items: entries } = body(init) as { items: AddItemInput[] }
+      const op = {
+        kind: 'add' as const,
+        at: new Date().toISOString(),
+        entries: entries.map((entry) => ({ ...entry, id: entry.id ?? `server-${++ids}` })),
+      }
+      const before = change(op)
+      const results = describeAdd(before, op).map((entry) => ({
+        outcome: entry.outcome,
+        item: state.items.find((candidate) => candidate.id === entry.id),
+      }))
+      return jsonResponse({ revision: state.revision, results })
+    },
+    'PATCH /api/items/:id': (init, url) => {
+      const id = lastSegment(url)
+      const patch = body(init) as ItemPatch
+      if (!state.items.some((candidate) => candidate.id === id)) {
+        return jsonResponse(
+          { error: 'Ese artículo ya no está en la lista.', code: 'not_found' },
+          404,
+        )
+      }
+      if (patch.name !== undefined && nameTaken(state.items, patch.name, id)) {
+        return jsonResponse(
+          { error: `Ya hay «${patch.name}» en la lista.`, code: 'name_taken' },
+          409,
+        )
+      }
+      change({ kind: 'update', at: new Date().toISOString(), id, patch })
+      return jsonResponse({
+        revision: state.revision,
+        item: state.items.find((candidate) => candidate.id === id),
+      })
+    },
+    'DELETE /api/items/:id': (_init, url) => {
+      change({ kind: 'remove', id: lastSegment(url) })
+      return jsonResponse({ revision: state.revision })
+    },
+    'POST /api/list/clear': (init) => {
+      const { scope } = body(init) as { scope: ClearScope }
+      const before = change({ kind: 'clear', scope })
+      return jsonResponse({ revision: state.revision, removed: before.length - state.items.length })
+    },
+  }
+  return { state, routes }
+}

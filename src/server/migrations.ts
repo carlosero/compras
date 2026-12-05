@@ -48,6 +48,21 @@ export const MIGRATIONS: readonly string[] = [
      FOR EACH ROW
      WHEN (OLD.password_hash IS DISTINCT FROM NEW.password_hash)
      EXECUTE FUNCTION on_password_changed();`,
+
+  // 3 · items: a name appears once per list (by itemKey, whatever its state).
+  // The ids come from the client, so a retry does not add twice.
+  `CREATE TABLE items (
+     id          uuid PRIMARY KEY,
+     list_id     uuid NOT NULL REFERENCES lists (id) ON DELETE CASCADE,
+     name        text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+     name_key    text NOT NULL CHECK (name_key <> ''),
+     quantity    text NOT NULL DEFAULT '' CHECK (char_length(quantity) <= 30),
+     section     text NOT NULL CHECK (section IN ('produce', 'dairy', 'meat', 'aisles')),
+     bought_at   timestamptz,
+     created_at  timestamptz NOT NULL DEFAULT now(),
+     updated_at  timestamptz NOT NULL DEFAULT now(),
+     UNIQUE (list_id, name_key)
+   );`,
 ]
 
 // Any constant works: it only has to be the same in every copy of the app.

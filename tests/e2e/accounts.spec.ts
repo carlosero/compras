@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { E2E_EMAIL, E2E_PASSWORD } from './constants'
-import { ensureAccount, expectSignedIn } from './helpers'
+import { ensureAccount, expectSignedIn, logout } from './helpers'
 
 test('crear cuenta, salir, entrar, recargar y seguir dentro', async ({ page }) => {
   const email = 'ana@compras.test'
@@ -25,8 +25,7 @@ test('crear cuenta, salir, entrar, recargar y seguir dentro', async ({ page }) =
     sameSite: 'Lax',
   })
 
-  await page.getByRole('button', { name: 'Salir' }).click()
-  await expect(page).toHaveURL(/\/entrar$/)
+  await logout(page)
 
   await page.getByLabel('Correo').fill(email)
   await page.getByLabel('Contraseña').fill('no-es-la-clave')

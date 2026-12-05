@@ -16,6 +16,11 @@ export interface DialogProps {
   role?: 'dialog' | 'alertdialog'
   /** Hide the title visually (it still names the dialog). */
   hideTitle?: boolean
+  /**
+   * What gets the focus on opening: the first control (default) or the dialog
+   * itself, so a phone does not open its keyboard on a form it only shows.
+   */
+  initialFocus?: 'content' | 'dialog'
 }
 
 /**
@@ -32,6 +37,7 @@ export function Dialog({
   sheet,
   role = 'dialog',
   hideTitle,
+  initialFocus = 'content',
 }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
@@ -41,17 +47,28 @@ export function Dialog({
     const dialog = ref.current
     if (!dialog) return
     if (open && !dialog.open) {
+      // showModal() focuses the first control. To focus the box instead, its
+      // content is inert meanwhile (Chrome ignores autofocus on the dialog), so
+      // no field takes the focus even for a moment and a phone keeps its
+      // keyboard closed. All in one task: nothing is painted in between.
+      const content = initialFocus === 'dialog' ? dialog.querySelector<HTMLElement>('div') : null
+      if (content) content.inert = true
       if (typeof dialog.showModal === 'function') dialog.showModal()
       else dialog.setAttribute('open', '')
+      if (content) {
+        content.inert = false
+        dialog.focus()
+      }
     } else if (!open && dialog.open) {
       if (typeof dialog.close === 'function') dialog.close()
       else dialog.removeAttribute('open')
     }
-  }, [open])
+  }, [open, initialFocus])
 
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       role={role === 'alertdialog' ? 'alertdialog' : undefined}
       className={[styles.dialog, sheet ? styles.sheet : null].filter(Boolean).join(' ')}
       aria-labelledby={titleId}

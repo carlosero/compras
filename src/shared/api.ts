@@ -12,6 +12,8 @@ export type ApiErrorCode =
   | 'bad_request'
   | 'csrf'
   | 'email_taken'
+  | 'list_full'
+  | 'name_taken'
   | 'not_found'
   | 'server_error'
   | 'signup_closed'

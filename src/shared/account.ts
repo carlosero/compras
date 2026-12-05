@@ -1,5 +1,5 @@
 // Accounts: the email is the user name. Shared by the forms and the server.
-import { z } from 'zod'
+import { z } from './zod'
 
 export const EMAIL_MAX_LENGTH = 254
 export const PASSWORD_MIN_LENGTH = 10

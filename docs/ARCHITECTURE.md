@@ -11,7 +11,7 @@
 | Estado del cliente | Zustand, con la lista local y una cola de cambios guardadas en `localStorage` | Cambios optimistas y tolerancia a la mala señal sin librerías de sincronización |
 | Servidor | Hono sobre Node 24 (`@hono/node-server`) | Pequeño y tipado; se prueba con `app.request()` sin levantar puertos |
 | Datos | Postgres 17 (driver `pg`) con tablas normales; PGlite en las pruebas | Base gestionada por Coolify con copias diarias; las pruebas no necesitan Docker |
-| Validación | Zod 4, compartido entre cliente, API y MCP | El mismo contrato en las tres puertas |
+| Validación | Zod 4, compartido entre cliente, API y MCP, con mensajes en español (`z.locales.es()`) y sin compilar (`jitless`) | El mismo contrato en las tres puertas; compilar usa `new Function`, que la CSP no deja en el navegador |
 | Acceso | Cuentas con correo y contraseña (`bcryptjs`) y sesiones guardadas en Postgres | Sin correos que enviar ni secretos fuera de la base |
 | MCP | `@modelcontextprotocol/server` 2.x, Streamable HTTP sin estado (`createMcpHandler`) montado en la app Hono | SDK oficial; una instancia por petición, ligada a la cuenta que llama |
 | Autorización del MCP | Servidor OAuth 2.1 propio (registro dinámico RFC 7591, PKCE S256, metadatos RFC 8414 y RFC 9728) + tokens personales | Claude en la web, el escritorio y el teléfono conecta por OAuth; Claude Code admite una cabecera |
@@ -35,15 +35,15 @@ src/
     sections/      SECTIONS, dictionary.ts, classify.ts
   server/          index.ts (arranque), app.ts (Hono), config.ts, sql.ts, migrations.ts, security.ts, https.ts
     domain/        list.ts, products.ts, accounts.ts, tokens.ts: la única capa que toca la base
-    routes/        auth, list, items, products, tokens, connections, oauth
+    routes/        auth, list (la lista y sus artículos), products, tokens, connections, oauth
     mcp/           server.ts (herramientas), credentials.ts (token personal u OAuth), rateLimit.ts
     oauth/         metadata.ts, clients.ts, authorize.ts, grants.ts, tokens.ts
   client/
     main.tsx, App.tsx, api.ts
     routes/        Login, Register, List, Settings, Connect
-    list/          store.ts, outbox.ts (cola), sync.ts (envío y actualización), componentes de la lista
+    list/          ops.ts (los cambios como datos, puros), store.ts (la lista, la cola y su envío), AddForm, ItemRow, ItemSheet
     pwa/           registro del service worker, instalación y badge
-    ui/            Button, Dialog, Sheet, TextField, Toast, Menu…
+    ui/            Button, Dialog (también hoja inferior), TextField, Menu, Toaster…
     styles/        tokens.css, global.css
 tests/e2e/         Playwright
 docs/              SPEC.md, ARCHITECTURE.md, boceto.html
@@ -70,7 +70,7 @@ interface Item {
   quantity: string         // 0..30, texto libre
   section: SectionId
   boughtAt: string | null  // ISO 8601; null = pendiente
-  createdAt: string
+  createdAt: string        // orden de llegada: estrictamente creciente en cada lista
   updatedAt: string
 }
 
@@ -92,7 +92,10 @@ interface ListSnapshot {
 - El nombre es único en la lista por `itemKey`, sin importar el estado. Añadir uno que ya existe: si está pendiente, actualiza la cantidad (si trae una); si está comprado, vuelve a pendiente.
 - Cambiar la sección a mano guarda la corrección en `products` con origen `user`, que gana a `auto` hasta otra corrección.
 - Límites: ≤ 500 artículos por lista, ≤ 50 por petición, ≤ 2000 entradas en `products` por lista (al pasarse, se olvidan las `auto` más antiguas).
-- Cada cambio sube `lists.revision` en la misma transacción.
+- Cada cambio sube `lists.revision` en la misma transacción. Lo que no cambia nada (marcar algo ya comprado, añadir un duplicado igual, borrar lo que ya no está) no la sube.
+- Orden de llegada: cada artículo nuevo recibe un `created_at` estrictamente creciente dentro de su lista (`max(ahora, último + 1 ms)`), y el cliente hace lo mismo al pintarlo. Lo que se añade de una vez, o en peticiones seguidas de 50, queda en el orden en que se escribió.
+- «Deshacer» vuelve a añadir lo borrado con su `id`, `boughtAt` y `createdAt`: vuelve a su sitio y a su estado. Esas fechas solo cuentan al crear y nunca quedan en el futuro. Un `id` que ya usa otra lista no se reutiliza: el servidor da uno nuevo.
+- Cada cambio bloquea la fila de la lista (`SELECT … FOR UPDATE`) y cada lectura la comparte (`FOR SHARE`): dos cambios a la vez no se pisan la revisión y una lectura nunca ve un cambio a medias.
 
 ### Base de datos
 
@@ -197,7 +200,7 @@ CREATE TABLE oauth_tokens (
 
 ## API
 
-Todo bajo `/api`, en JSON y con `Cache-Control: no-store`.
+Todo bajo `/api`, en JSON y con `Cache-Control: no-store`. Un cuerpo que no pasa la validación responde 400 `bad_request` con `details` (los mensajes, en español).
 
 | Método | Ruta | Sesión | Qué hace |
 |---|---|---|---|
@@ -207,9 +210,9 @@ Todo bajo `/api`, en JSON y con `Cache-Control: no-store`.
 | POST | `/api/auth/login` | no | `{ email, password }` → sesión y cookie; 401 `wrong_credentials` (igual para un correo sin cuenta), 429 |
 | POST | `/api/auth/logout` | no | borra la sesión de la base y la cookie → 204 |
 | GET | `/api/list` | sí | `{ revision, items }` con `ETag: "<revision>"`; con `If-None-Match` igual → 304 |
-| POST | `/api/items` | sí | `{ items: [{ id?, name, quantity?, section? }] }` (1–50) → `{ revision, results: [{ item, outcome }] }`, con `outcome` = `added` · `updated` · `restored` · `unchanged`. Con el `id` de un artículo que ya no existe, lo vuelve a crear (así funciona «Deshacer») |
-| PATCH | `/api/items/:id` | sí | `{ name?, quantity?, section?, bought? }` → `{ revision, item }`; 409 `name_taken` si el nombre nuevo ya está en la lista |
-| DELETE | `/api/items/:id` | sí | 204, también si ya no existía |
+| POST | `/api/items` | sí | `{ items: [{ id?, name, quantity?, section?, boughtAt?, createdAt? }] }` (1–50) → `{ revision, results: [{ item, outcome }] }`, con `outcome` = `added` · `updated` · `restored` · `unchanged`. Con el `id` de un artículo que ya no existe, lo vuelve a crear con su estado y su sitio (así funciona «Deshacer»); con un `id` que ya está en la lista, es un reintento (`unchanged`). 409 `list_full` si pasaría de 500 artículos (entonces no añade nada) |
+| PATCH | `/api/items/:id` | sí | `{ name?, quantity?, section?, bought? }` → `{ revision, item }`; 409 `name_taken` si el nombre nuevo ya está en la lista; 404 si ya no está. `bought: true` conserva la hora de compra si ya estaba comprado |
+| DELETE | `/api/items/:id` | sí | `{ revision }`, también si ya no existía (así la cola sabe en qué revisión quedó) |
 | POST | `/api/list/clear` | sí | `{ scope: 'bought' \| 'all' }` → `{ revision, removed }` |
 | GET | `/api/products` | sí | `{ products: [{ name, section, timesAdded, lastAddedAt }] }`, para sugerencias y clasificación sin conexión |
 | GET | `/api/tokens` | sí | tokens personales: `{ tokens: [{ id, name, createdAt, lastUsedAt }] }` |
@@ -271,7 +274,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Service worker** (`generateSW`): precache del build y *fallback* de navegación a `index.html`, salvo `/api`, `/mcp`, `/oauth` y `/.well-known`. La API nunca se cachea en el service worker: los datos sin conexión los guarda la app.
 - **Actualizaciones:** cuando hay un service worker nuevo aparece «Nueva versión · Actualizar»; la app no se recarga sola.
 - **Lista local:** la última `ListSnapshot` y `products`, por cuenta, en `localStorage` (`compras:v1:<userId>:…`). Al abrir se pinta eso al instante y luego se pide la lista.
-- **Cola de cambios** (`outbox.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`). Se envían en orden y de una en una: al volver la conexión (`online`), al volver a la app y cada 10 s, con espera creciente hasta 60 s. Un error de red reintenta; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta esa operación y avisa.
+- **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`). Se envían en orden y de una en una: al volver la conexión (`online`), al volver a la app y cada 10 s, con espera creciente hasta 60 s. Un error de red reintenta; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta esa operación y avisa.
 - **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
 - **Actualización sola:** con la app visible, `GET /api/list` con `If-None-Match` cada 15 s y al volver a la app (`visibilitychange`).
 - **Badge:** si existe `navigator.setAppBadge`, el icono de la app instalada muestra cuántos artículos faltan.
@@ -312,8 +315,8 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## Pruebas
 
-- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, esquemas) y cliente (`outbox`, fusión de la lista con la cola, búsqueda de sugerencias).
+- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos, revisión y «Deshacer»; búsqueda de sugerencias).
 - **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP con un cliente del SDK y el flujo OAuth completo.
-- **Componentes** (Testing Library + jsdom): solo piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo).
+- **Componentes** (Testing Library + jsdom): piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo) y la pantalla de la lista contra un servidor en memoria (`src/client/test/listServer.ts`).
 - **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`), service worker, MCP, OAuth y axe.
 - `npm run check` = tipos + lint + pruebas. Tiene que pasar antes de cada commit; la CI de GitHub ejecuta lo mismo en cada push a `main`.
