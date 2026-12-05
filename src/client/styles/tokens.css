@@ -1,0 +1,103 @@
+/*
+ * Interface tokens (colors, type, spacing and motion) in light and dark,
+ * taken from docs/boceto.html. --ink-3 is a little darker than in the sketch
+ * so small text keeps AA contrast (4.5:1) on every surface.
+ */
+:root {
+  color-scheme: light dark;
+
+  --bg: #f6f5f1;
+  --surface: #ffffff;
+  --surface-2: #efede6;
+  --ink: #1c211d;
+  --ink-2: #5b625b;
+  --ink-3: #656b63;
+  --line: #e3e0d7;
+  --accent: #2d6a4a;
+  --accent-ink: #ffffff;
+  --accent-soft: #dfece3;
+  --danger: #b2402e;
+  --danger-ink: #ffffff;
+  --toast: #1f2420;
+  --toast-ink: #f3f4f1;
+  --scrim: rgba(12, 14, 13, 0.38);
+  --shadow-pop: 0 16px 36px -16px rgba(0, 0, 0, 0.35);
+
+  /* Sections, in the order of the store */
+  --produce: #3e8a45;
+  --dairy: #386cae;
+  --meat: #bf4f3d;
+  --aisles: #ad7a1a;
+
+  --font-sans:
+    "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem; /* 12px: section headings */
+  --text-sm: 0.8125rem; /* 13px: hints */
+  --text-md: 0.9375rem; /* 15px: secondary text */
+  --text-base: 1rem; /* 16px: body; never less in a field (iOS zooms) */
+  --text-lg: 1.0625rem; /* 17px: rows and the add field */
+  --text-xl: 1.375rem; /* 22px */
+  --text-2xl: 1.75rem; /* 28px: screen titles */
+  --leading: 1.45;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+  --radius-sheet: 22px;
+  --radius-full: 999px;
+
+  /* One hand in the store: rows of 54px and controls of at least 44px */
+  --row-height: 54px;
+  --tap: 44px;
+  --content-width: 640px;
+
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131614;
+    --surface: #1c201e;
+    --surface-2: #262b28;
+    --ink: #eceee9;
+    --ink-2: #a5aca4;
+    --ink-3: #8f968e;
+    --line: #2b302d;
+    --accent: #6cb58b;
+    --accent-ink: #0d1510;
+    --accent-soft: #1c3026;
+    --danger: #e8846f;
+    --danger-ink: #1c201e;
+    --toast: #eceee9;
+    --toast-ink: #131614;
+    --scrim: rgba(0, 0, 0, 0.55);
+    --shadow-pop: 0 16px 36px -16px rgba(0, 0, 0, 0.7);
+
+    --produce: #79c37f;
+    --dairy: #80a9e9;
+    --meat: #ef8d7a;
+    --aisles: #e2b65d;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+  }
+}

@@ -17,6 +17,24 @@ compras vive en Coolify, en https://compras.carlosero.dev, con su base Postgres 
 
 ## Desarrollo
 
-Requisitos: Node 24 (`.nvmrc`), npm y Docker (para el Postgres de desarrollo). Los comandos llegan con los issues #2 y #3 y están listados en [CLAUDE.md](CLAUDE.md).
+Requisitos: Node 24 (`.nvmrc`), npm y Docker (para el Postgres de desarrollo).
+
+```bash
+npm install
+cp .env.example .env
+npm run dev        # http://localhost:5173 (Vite) con el servidor en :3000
+```
+
+Vite reenvía `/api`, `/mcp`, `/oauth` y `/.well-known` al servidor, conservando el `Host`.
+
+| Comando | Qué hace |
+|---|---|
+| `npm run dev` | cliente (Vite, 5173) y servidor (3000) con recarga |
+| `npm run check` | tipos + lint + pruebas; obligatorio antes de cada commit |
+| `npm test` | pruebas con Vitest |
+| `npm run e2e` | Playwright contra el build de producción local |
+| `npm run build` | compila cliente y servidor en `dist/` |
+| `npm start` | sirve `dist/` en http://localhost:3000 |
+| `npm run format` | formatea con Biome |
 
 Con Claude Code, di «trabaja» para avanzar issue por issue y «despliega» para publicar `main`.
