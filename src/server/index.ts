@@ -3,7 +3,11 @@ import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
 import { APP_VERSION } from '../shared/version'
 import { createApp } from './app'
-import { loadConfig } from './config'
+import { loadConfig, missingDatabaseMessage } from './config'
+import { describeError } from './errors'
+import { type CleanupTask, scheduleCleanup } from './maintenance'
+import { migrate } from './migrations'
+import { connect } from './sql'
 
 // In the build, this file is dist/server/index.js and the client is dist/client.
 // From source (npm run dev) there is no built client: Vite serves it.
@@ -11,7 +15,31 @@ const builtClient = fileURLToPath(new URL('../client', import.meta.url))
 const clientDir = existsSync(`${builtClient}/index.html`) ? builtClient : null
 
 const config = loadConfig(process.env, clientDir)
-const app = createApp({ config })
+
+if (!config.databaseUrl) {
+  console.error(missingDatabaseMessage(config.production))
+  process.exit(1)
+}
+
+const sql = connect(config.databaseUrl)
+try {
+  const applied = await migrate(sql)
+  if (applied > 0) {
+    console.log(
+      `Base de datos al día: ${applied === 1 ? '1 migración aplicada' : `${applied} migraciones aplicadas`}.`,
+    )
+  }
+} catch (error) {
+  console.error('No se pudo preparar la base de datos:', describeError(error))
+  await sql.close().catch(() => {})
+  process.exit(1)
+}
+
+// Expired rows are useless: they go now and once a day.
+const cleanupTasks: CleanupTask[] = []
+const stopCleanup = scheduleCleanup(cleanupTasks)
+
+const app = createApp({ config, sql })
 
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(
@@ -22,7 +50,10 @@ const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
 })
 
 function shutdown(): void {
-  server.close(() => process.exit(0))
+  stopCleanup()
+  server.close(() => {
+    sql.close().finally(() => process.exit(0))
+  })
   setTimeout(() => process.exit(0), 5_000).unref()
 }
 process.on('SIGTERM', shutdown)

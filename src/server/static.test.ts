@@ -2,9 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { createApp } from './app'
-import { loadConfig } from './config'
 import { isServerPath } from './static'
+import { makeTestApp } from './test-helpers'
 
 const clientDir = mkdtempSync(join(tmpdir(), 'compras-client-'))
 mkdirSync(join(clientDir, 'assets'))
@@ -13,7 +12,7 @@ writeFileSync(join(clientDir, 'assets', 'app-1234.js'), 'console.log(1)')
 writeFileSync(join(clientDir, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
 afterAll(() => rmSync(clientDir, { recursive: true, force: true }))
 
-const app = createApp({ config: loadConfig({ NODE_ENV: 'production' }, clientDir) })
+const { app } = await makeTestApp({ production: true, clientDir })
 
 describe('the built client', () => {
   it.each(['/', '/index.html', '/entrar', '/registro', '/ajustes', '/conectar?client_id=x'])(

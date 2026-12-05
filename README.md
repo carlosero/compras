@@ -22,10 +22,13 @@ Requisitos: Node 24 (`.nvmrc`), npm y Docker (para el Postgres de desarrollo).
 ```bash
 npm install
 cp .env.example .env
-npm run dev        # http://localhost:5173 (Vite) con el servidor en :3000
+docker compose up -d --wait db   # Postgres 17 en 127.0.0.1:5434
+npm run dev                      # http://localhost:5173 (Vite) con el servidor en :3000
 ```
 
-Vite reenvía `/api`, `/mcp`, `/oauth` y `/.well-known` al servidor, conservando el `Host`.
+Vite reenvía `/api`, `/mcp`, `/oauth` y `/.well-known` al servidor, conservando el `Host`. Sin `DATABASE_URL` el servidor no arranca; las migraciones se aplican solas al arrancar.
+
+Las pruebas (`npm run check`) no necesitan Docker: usan PGlite, un Postgres en WebAssembly. Las de punta a punta (`npm run e2e`) sí: borran y vuelven a crear la base `compras_e2e` en el Postgres de `compose.yaml` en cada ejecución.
 
 | Comando | Qué hace |
 |---|---|
