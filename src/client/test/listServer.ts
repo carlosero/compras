@@ -1,14 +1,26 @@
 import type { AddItemInput, ClearScope, Item, ItemPatch } from '../../shared/item'
-import { applyOp, describeAdd, type ListOp, nameTaken } from '../list/ops'
+import { learnedSections, type Product } from '../../shared/products'
+import { classify } from '../../shared/sections/classify'
+import {
+  applyOp,
+  describeAdd,
+  type ListOp,
+  nameTaken,
+  rememberAdded,
+  rememberCorrection,
+} from '../list/ops'
 import { type Handler, jsonResponse } from './fetch'
 
 const body = (init: RequestInit | undefined): unknown => JSON.parse(String(init?.body ?? '{}'))
 const lastSegment = (url: string) =>
   decodeURIComponent(new URL(url, 'http://localhost').pathname.split('/').pop() ?? '')
 
-/** A list server in memory with the same rules as the real one, as routes for mockApi. */
-export function fakeListServer(items: Item[] = []) {
-  const state = { revision: 0, items }
+/**
+ * A list server in memory with the same rules as the real one (sections and
+ * what the list learns included), as routes for mockApi.
+ */
+export function fakeListServer(items: Item[] = [], products: Product[] = []) {
+  const state = { revision: 0, items, products }
   let ids = 0
 
   /** Applies a change; returns the items as they were before it. */
@@ -26,13 +38,25 @@ export function fakeListServer(items: Item[] = []) {
       }),
     'POST /api/items': (init) => {
       const { items: entries } = body(init) as { items: AddItemInput[] }
+      const learned = learnedSections(state.products)
       const op = {
         kind: 'add' as const,
         at: new Date().toISOString(),
-        entries: entries.map((entry) => ({ ...entry, id: entry.id ?? `server-${++ids}` })),
+        entries: entries.map((entry) => ({
+          ...entry,
+          id: entry.id ?? `server-${++ids}`,
+          section: entry.section ?? classify(entry.name, learned),
+        })),
       }
       const before = change(op)
-      const results = describeAdd(before, op).map((entry) => ({
+      const feedback = describeAdd(before, op)
+      const taught = feedback.filter(
+        (f) =>
+          (f.outcome === 'added' || f.outcome === 'restored') &&
+          !entries.some((entry) => entry.id === f.id && entry.createdAt),
+      )
+      state.products = rememberAdded(state.products, taught, op.at)
+      const results = feedback.map((entry) => ({
         outcome: entry.outcome,
         item: state.items.find((candidate) => candidate.id === entry.id),
       }))
@@ -53,16 +77,19 @@ export function fakeListServer(items: Item[] = []) {
           409,
         )
       }
-      change({ kind: 'update', at: new Date().toISOString(), id, patch })
-      return jsonResponse({
-        revision: state.revision,
-        item: state.items.find((candidate) => candidate.id === id),
-      })
+      const at = new Date().toISOString()
+      const before = change({ kind: 'update', at, id, patch })
+      const item = state.items.find((candidate) => candidate.id === id) as Item
+      if (item.section !== before.find((candidate) => candidate.id === id)?.section) {
+        state.products = rememberCorrection(state.products, item, at)
+      }
+      return jsonResponse({ revision: state.revision, item })
     },
     'DELETE /api/items/:id': (_init, url) => {
       change({ kind: 'remove', id: lastSegment(url) })
       return jsonResponse({ revision: state.revision })
     },
+    'GET /api/products': () => jsonResponse({ products: state.products }),
     'POST /api/list/clear': (init) => {
       const { scope } = body(init) as { scope: ClearScope }
       const before = change({ kind: 'clear', scope })

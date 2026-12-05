@@ -9,6 +9,7 @@ import type {
   UpdateItemBody,
   UpdateItemResponse,
 } from '../shared/item'
+import type { ProductsResponse } from '../shared/products'
 
 /** An API failure with a message that can be shown to the user as is. */
 export class ApiError extends Error {
@@ -118,4 +119,6 @@ export const listApi = {
     request<UpdateItemResponse>('PATCH', `/items/${id}`, patch),
   remove: (id: string) => request<RemoveItemResponse>('DELETE', `/items/${id}`),
   clear: (scope: ClearScope) => request<ClearListResponse>('POST', '/list/clear', { scope }),
+  /** What the list learned of the names it has had. */
+  products: () => request<ProductsResponse>('GET', '/products'),
 }

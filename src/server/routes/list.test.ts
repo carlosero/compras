@@ -69,7 +69,7 @@ describe('the list API', () => {
 })
 
 describe('POST /api/items', () => {
-  it('adds several in order, as one change, to Pasillos unless told otherwise', async () => {
+  it('adds several in order, as one change, each in its section', async () => {
     const { ana, clock } = await setup()
     const res = await ana.add([
       { name: '  leche  de almendra ', quantity: ' 1   galón ', section: 'dairy' },

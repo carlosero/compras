@@ -393,6 +393,13 @@
   background: color-mix(in srgb, var(--c) 16%, var(--surface));
 }
 
+.hint {
+  min-height: 1.25rem;
+  margin: 8px 0 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
 .deleteButton {
   margin-right: auto;
 }

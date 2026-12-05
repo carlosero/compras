@@ -6,11 +6,15 @@ import {
   type ListSnapshot,
   MAX_ITEMS_PER_REQUEST,
 } from '../../shared/item'
+import { learnedSections, type Product } from '../../shared/products'
+import type { SectionId } from '../../shared/sections'
+import { classify } from '../../shared/sections/classify'
 import { cleanName, collapse, parseEntry } from '../../shared/text'
 import { ApiError, listApi } from '../api'
 import { showToast } from '../ui/toast'
 import {
   type AddFeedback,
+  addInput,
   applyOp,
   applyOps,
   applyResponse,
@@ -20,6 +24,8 @@ import {
   type NewEntry,
   nameTaken,
   type OpResponse,
+  rememberAdded,
+  rememberCorrection,
 } from './ops'
 
 export type ListStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -39,6 +45,11 @@ export interface ListState {
   items: Item[]
   /** Failed attempts in a row to reach the server; the changes wait meanwhile. */
   failures: number
+  /**
+   * What the list learned of the names it has had (from the server, and from
+   * the changes made here): the section to show at once when adding.
+   */
+  products: Product[]
 
   load(): Promise<void>
   /** Adds what was typed in «Añadir…»; says what happened to each entry. */
@@ -74,7 +85,14 @@ export const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000] as 
 /** A change the server keeps failing on (5xx) is given up after this many tries. */
 const SERVER_ERROR_TRIES = 3
 
-const initial = { status: 'idle' as ListStatus, base: EMPTY, queue: [], items: [], failures: 0 }
+const initial = {
+  status: 'idle' as ListStatus,
+  base: EMPTY,
+  queue: [],
+  items: [],
+  failures: 0,
+  products: [] as Product[],
+}
 
 export function createListStore(deps: Partial<ListDeps> = {}) {
   const api = deps.api ?? listApi
@@ -91,6 +109,8 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
   let stale = false
   // Goes up on reset: answers that arrive for a previous session are ignored.
   let generation = 0
+  // The learned sections by key, made again only when the products change.
+  let learned: { products: Product[]; sections: Map<string, SectionId> } | undefined
 
   return create<ListState>()((set, get) => {
     const at = (offsetMs = 0) => new Date(now() + offsetMs).toISOString()
@@ -98,6 +118,29 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
 
     function setBase(base: ListSnapshot) {
       set((state) => ({ base, items: applyOps(base.items, ops(state.queue)) }))
+    }
+
+    function sectionsLearned(): Map<string, SectionId> {
+      const { products } = get()
+      if (learned?.products !== products) {
+        learned = { products, sections: learnedSections(products) }
+      }
+      return learned.sections
+    }
+
+    /**
+     * Fetches again what the list learned, after it changed elsewhere. If a
+     * change made here is still on its way, the answer may not have it yet:
+     * then what is known here stays until the next time.
+     */
+    async function refreshProducts() {
+      const mine = generation
+      try {
+        const { products } = await api.products()
+        if (mine === generation && get().queue.length === 0) set({ products })
+      } catch {
+        // Only a help: without it, the server still puts each thing in its section.
+      }
     }
 
     function enqueue(op: ListOp) {
@@ -118,7 +161,7 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
     function send(op: ListOp): Promise<OpResponse> {
       switch (op.kind) {
         case 'add':
-          return api.add(op.entries)
+          return api.add(op.entries.map(addInput))
         case 'update':
           return api.update(op.id, op.patch)
         case 'remove':
@@ -197,7 +240,10 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
               const fresh = await api.get(stale ? undefined : get().base.revision)
               if (mine !== generation) return
               stale = false
-              if (fresh) setBase(fresh)
+              if (fresh) {
+                setBase(fresh)
+                void refreshProducts()
+              }
               if (get().queue.length === 0) return
             }
           } catch (error) {
@@ -229,9 +275,10 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         const mine = generation
         if (get().status !== 'ready') set({ status: 'loading' })
         try {
-          const snapshot = await api.get()
+          const [snapshot, known] = await Promise.all([api.get(), api.products().catch(() => null)])
           if (mine !== generation) return
           if (snapshot) setBase(snapshot)
+          if (known && get().queue.length === 0) set({ products: known.products })
           stale = false
           set({ status: 'ready' })
           if (get().queue.length > 0) void flush()
@@ -243,9 +290,18 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       },
 
       add(text) {
-        const entries = parseEntry(text).map((entry) => ({ id: newId(), ...entry }))
+        const sections = sectionsLearned()
+        const entries = parseEntry(text).map((entry) => ({
+          id: newId(),
+          ...entry,
+          guess: classify(entry.name, sections),
+        }))
         const feedback: AddFeedback[] = []
         addChunks(entries, feedback)
+        const added = feedback.filter((f) => f.outcome === 'added' || f.outcome === 'restored')
+        if (added.length > 0) {
+          set((state) => ({ products: rememberAdded(state.products, added, at()) }))
+        }
         return feedback
       },
 
@@ -257,12 +313,21 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       },
 
       update(id, patch) {
-        if (!get().items.some((item) => item.id === id)) return 'not_found'
+        const item = get().items.find((candidate) => candidate.id === id)
+        if (!item) return 'not_found'
         const clean: ItemPatch = { ...patch }
         if (patch.name !== undefined) clean.name = cleanName(patch.name)
         if (patch.quantity !== undefined) clean.quantity = collapse(patch.quantity)
         if (clean.name !== undefined && nameTaken(get().items, clean.name, id)) return 'name_taken'
         enqueue({ kind: 'update', at: at(), id, patch: clean })
+        // Moved by hand: the list learns it at once, as the server will.
+        const { section } = clean
+        if (section !== undefined && section !== item.section) {
+          const name = clean.name ?? item.name
+          set((state) => ({
+            products: rememberCorrection(state.products, { name, section }, at()),
+          }))
+        }
         return 'ok'
       },
 

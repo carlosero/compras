@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Item } from '../../shared/item'
+import type { Product } from '../../shared/products'
 import {
+  addInput,
   applyOp,
   applyResponse,
   describeAdd,
@@ -8,6 +10,8 @@ import {
   inStep,
   type ListOp,
   nameTaken,
+  rememberAdded,
+  rememberCorrection,
 } from './ops'
 
 const T0 = '2026-12-05T12:00:00.000Z'
@@ -49,6 +53,26 @@ describe('applyOp', () => {
       ['c', 'produce', '2026-12-05T12:01:00.001Z'],
     ])
     expect(items[2]?.quantity).toBe('2')
+  })
+
+  it('shows a new item in the section the list expects, until the server says', () => {
+    const items = applyOp(
+      [],
+      add([
+        { id: 'a', name: 'Leche', guess: 'dairy' },
+        { id: 'b', name: 'Tortillas', section: 'aisles', guess: 'dairy' },
+      ]),
+    )
+    expect(items.map((i) => [i.name, i.section])).toEqual([
+      ['Leche', 'dairy'],
+      ['Tortillas', 'aisles'],
+    ])
+    // The guess is only for the screen.
+    expect(addInput({ id: 'a', name: 'Leche', quantity: '2', guess: 'dairy' })).toEqual({
+      id: 'a',
+      name: 'Leche',
+      quantity: '2',
+    })
   })
 
   it('never repeats a name, like the server', () => {
@@ -193,5 +217,44 @@ describe('inStep', () => {
     const same = { kind: 'update', at: T1, id: 'b', patch: { name: 'Pan' } } as const
     expect(inStep(base, same, { revision: 4, item: item('b', 'Pan') })).toBe(false)
     expect(inStep(base, { kind: 'clear', scope: 'all' }, { revision: 5, removed: 2 })).toBe(false)
+  })
+})
+
+describe('what the list learns', () => {
+  const product = (name: string, extra: Partial<Product> = {}): Product => ({
+    name,
+    section: 'aisles',
+    timesAdded: 1,
+    lastAddedAt: T0,
+    ...extra,
+  })
+
+  it('counts what is added, puts it first and keeps its section', () => {
+    const before = [product('Pan', { timesAdded: 4 }), product('Leche', { section: 'dairy' })]
+    const after = rememberAdded(
+      before,
+      [
+        { name: 'Leche', section: 'dairy' },
+        { name: 'Fresas', section: 'produce' },
+      ],
+      T1,
+    )
+    expect(after).toEqual([
+      product('Fresas', { section: 'produce', lastAddedAt: T1 }),
+      product('Leche', { section: 'dairy', timesAdded: 2, lastAddedAt: T1 }),
+      product('Pan', { timesAdded: 4 }),
+    ])
+    expect(rememberAdded(before, [], T1)).toBe(before)
+  })
+
+  it('takes a change of section by hand, under the name it has now', () => {
+    const before = [product('Pan'), product('Tortillas', { timesAdded: 3 })]
+    expect(rememberCorrection(before, { name: 'tortilla', section: 'dairy' }, T1)).toEqual([
+      product('Pan'),
+      product('tortilla', { section: 'dairy', timesAdded: 3 }),
+    ])
+    expect(
+      rememberCorrection(before, { name: 'Tortillas de harina', section: 'dairy' }, T1),
+    ).toEqual([product('Tortillas de harina', { section: 'dairy', lastAddedAt: T1 }), ...before])
   })
 })

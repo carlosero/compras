@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
+  AddItemInput,
   AddItemsResponse,
   ClearListResponse,
   Item,
@@ -7,15 +8,26 @@ import type {
   RemoveItemResponse,
   UpdateItemResponse,
 } from '../../shared/item'
+import { learnedSections, type Product } from '../../shared/products'
+import { classify } from '../../shared/sections/classify'
 import { ApiError } from '../api'
-import { applyOp, describeAdd, type ListOp } from './ops'
+import { applyOp, describeAdd, type ListOp, rememberAdded, rememberCorrection } from './ops'
 import { createListStore, type ListDeps } from './store'
 
 const START = Date.UTC(2026, 11, 5, 12)
 
 /** A server in memory with the same rules, that can fail on demand. */
 function fakeServer(items: Item[] = []) {
-  const state = { revision: 0, items, calls: [] as string[] }
+  const state = {
+    revision: 0,
+    items,
+    calls: [] as string[],
+    /** What the list learned, and how many times the client asked for it. */
+    products: [] as Product[],
+    productRequests: 0,
+    /** Every entry sent to add, as it was sent. */
+    sent: [] as AddItemInput[],
+  }
   const failures: ApiError[] = []
   const fail = (status: number, code = 'bad_request', error = 'No.') =>
     failures.push(new ApiError(status, status ? { error, code: code as never } : null, error))
@@ -38,13 +50,26 @@ function fakeServer(items: Item[] = []) {
       return revision === state.revision ? null : { revision: state.revision, items: state.items }
     },
     add: (entries) => {
+      state.sent.push(...entries)
+      const learned = learnedSections(state.products)
+      const at = new Date(START).toISOString()
       const op: ListOp = {
         kind: 'add',
-        at: new Date(START).toISOString(),
-        entries: entries.map((e) => ({ ...e, id: e.id ?? 'x' })),
+        at,
+        entries: entries.map((e) => ({
+          ...e,
+          id: e.id ?? 'x',
+          section: e.section ?? classify(e.name, learned),
+        })),
       }
       return change('add', op, (before): AddItemsResponse => {
         const feedback = describeAdd(before, op as Extract<ListOp, { kind: 'add' }>)
+        const taught = feedback.filter(
+          (f) =>
+            (f.outcome === 'added' || f.outcome === 'restored') &&
+            !entries.some((e) => e.id === f.id && e.createdAt),
+        )
+        state.products = rememberAdded(state.products, taught, at)
         return {
           revision: state.revision,
           results: feedback.map((f) => ({
@@ -58,10 +83,13 @@ function fakeServer(items: Item[] = []) {
       change(
         'update',
         { kind: 'update', at: new Date(START).toISOString(), id, patch: patch as never },
-        (): UpdateItemResponse => ({
-          revision: state.revision,
-          item: state.items.find((i) => i.id === id) as Item,
-        }),
+        (before): UpdateItemResponse => {
+          const item = state.items.find((i) => i.id === id) as Item
+          if (item.section !== before.find((i) => i.id === id)?.section) {
+            state.products = rememberCorrection(state.products, item, item.updatedAt)
+          }
+          return { revision: state.revision, item }
+        },
       ),
     remove: (id) =>
       change(
@@ -78,6 +106,10 @@ function fakeServer(items: Item[] = []) {
           removed: before.length - state.items.length,
         }),
       ),
+    async products() {
+      state.productRequests++
+      return { products: state.products }
+    },
   }
   return { state, api, fail }
 }
@@ -302,6 +334,107 @@ describe('the list store', () => {
       'Cosa 50',
       'Cosa 51',
     ])
+  })
+
+  it('shows each new thing in its section at once, with what the list learned', async () => {
+    const { store, server } = setup()
+    server.state.products = [
+      {
+        name: 'Tortillas',
+        section: 'dairy',
+        timesAdded: 3,
+        lastAddedAt: '2026-12-01T10:00:00.000Z',
+      },
+    ]
+    await store.getState().load()
+    expect(store.getState().products).toEqual(server.state.products)
+
+    const feedback = store.getState().add('tortillas, leche, 2 manzanas, cosa rara')
+    expect(feedback.map((f) => [f.name, f.section])).toEqual([
+      ['Tortillas', 'dairy'],
+      ['Leche', 'dairy'],
+      ['Manzanas', 'produce'],
+      ['Cosa rara', 'aisles'],
+    ])
+    expect(store.getState().items.map((i) => i.section)).toEqual([
+      'dairy',
+      'dairy',
+      'produce',
+      'aisles',
+    ])
+    await settle()
+    // The server decides: the guess is never sent.
+    expect(server.state.sent.map((entry) => Object.keys(entry).sort())).toEqual(
+      Array(4).fill(['id', 'name', 'quantity']),
+    )
+    expect(server.state.items.map((i) => i.section)).toEqual([
+      'dairy',
+      'dairy',
+      'produce',
+      'aisles',
+    ])
+  })
+
+  it('learns at once from what is added and from a change of section', async () => {
+    const { store, server } = setup()
+    await store.getState().load()
+    store.getState().add('tortillas')
+    expect(store.getState().products).toMatchObject([
+      { name: 'Tortillas', section: 'aisles', timesAdded: 1 },
+    ])
+
+    store.getState().update('id-1', { section: 'dairy' })
+    expect(store.getState().products).toMatchObject([
+      { name: 'Tortillas', section: 'dairy', timesAdded: 1 },
+    ])
+    store.getState().remove('id-1')
+    store.getState().add('Tortillas')
+    expect(store.getState().items).toMatchObject([{ name: 'Tortillas', section: 'dairy' }])
+    await settle()
+    expect(server.state.items).toMatchObject([{ name: 'Tortillas', section: 'dairy' }])
+    expect(store.getState().products).toMatchObject([
+      { name: 'Tortillas', section: 'dairy', timesAdded: 2 },
+    ])
+  })
+
+  it('asks again what the list learned when it changed elsewhere', async () => {
+    const { store, server } = setup()
+    await store.getState().load()
+    expect(server.state.productRequests).toBe(1)
+
+    // Nothing changed elsewhere: no need to ask.
+    store.getState().add('pan')
+    await settle()
+    expect(server.state.productRequests).toBe(1)
+
+    // Claude adds something meanwhile.
+    server.state.items = applyOp(server.state.items, {
+      kind: 'add',
+      at: new Date(START).toISOString(),
+      entries: [{ id: 'claude-1', name: 'Café', section: 'aisles' }],
+    })
+    server.state.products = rememberAdded(
+      server.state.products,
+      [{ name: 'Café', section: 'aisles' }],
+      new Date(START).toISOString(),
+    )
+    server.state.revision++
+    store.getState().add('leche')
+    await settle()
+    expect(server.state.productRequests).toBe(2)
+    expect(
+      store
+        .getState()
+        .products.map((p) => p.name)
+        .sort(),
+    ).toEqual(['Café', 'Leche', 'Pan'])
+  })
+
+  it('loads the list even if what it learned cannot be loaded', async () => {
+    const { store, server } = setup()
+    server.api.products = () => Promise.reject(new ApiError(0, null, 'Sin conexión.'))
+    await store.getState().load()
+    expect(store.getState()).toMatchObject({ status: 'ready', products: [] })
   })
 
   it('forgets everything on reset, even answers on their way', async () => {

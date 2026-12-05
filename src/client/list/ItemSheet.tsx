@@ -1,6 +1,6 @@
 import { type FormEvent, useId, useState } from 'react'
 import { ITEM_NAME_MAX, ITEM_QUANTITY_MAX, type Item, type ItemPatch } from '../../shared/item'
-import { SECTIONS, type SectionId } from '../../shared/sections'
+import { SECTIONS, type SectionId, sectionLabel } from '../../shared/sections'
 import { cleanName, collapse, itemKey } from '../../shared/text'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
@@ -66,6 +66,12 @@ function ItemForm({ id, item, onSave, onDone }: ItemFormProps) {
   const [quantity, setQuantity] = useState(item.quantity)
   const [section, setSection] = useState<SectionId>(item.section)
   const [error, setError] = useState<string | null>(null)
+  // Moving it teaches the list: say so while choosing.
+  const shownName = itemKey(name) ? cleanName(name) : item.name
+  const hint =
+    section === item.section
+      ? ''
+      : `La próxima vez, «${shownName}» irá directo a ${sectionLabel(section)}.`
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -127,6 +133,9 @@ function ItemForm({ id, item, onSave, onDone }: ItemFormProps) {
             </button>
           ))}
         </div>
+        <p className={styles.hint} aria-live="polite">
+          {hint}
+        </p>
       </fieldset>
     </form>
   )

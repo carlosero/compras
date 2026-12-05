@@ -36,7 +36,7 @@ Cada persona tiene su cuenta (correo y contraseña) y su lista. Vive en el servi
 Al añadir un artículo, compras elige su sección así:
 
 1. **Lo que ya sabe de ti.** Si ese artículo ya estuvo en tu lista, va a la sección que tenía la última vez. Si alguna vez lo cambiaste de sección a mano, tu corrección manda.
-2. **Su diccionario.** Un diccionario propio de palabras y frases en español y en inglés. No distingue mayúsculas, acentos ni plurales («Plátanos» = «platano»). En una frase decide la palabra principal: «jugo de naranja» va a Pasillos (por «jugo»), «pechuga de pollo» a Carnes y «orange juice» a Pasillos (por «juice»).
+2. **Su diccionario.** Un diccionario propio de palabras y frases en español y en inglés. No distingue mayúsculas, acentos ni plurales («Plátanos» = «platano»). En una frase decide la palabra principal: «jugo de naranja» va a Pasillos (por «jugo»), «pechuga de pollo» a Carnes y «orange juice» a Pasillos (por «juice»). Un sabor no manda («yogurt fresa» va a Dairy), y lo enlatado, congelado o en polvo va a Pasillos («fresas congeladas», «atún en lata»).
 3. **Si nada coincide**, Pasillos.
 
 Mover un artículo de sección le enseña a la lista: la próxima vez irá directo a la nueva. Todo pasa en el servidor y en el propio teléfono, sin IA ni servicios externos. Cuando Claude añade algo puede indicar la sección; si no la indica, se usa esta misma clasificación.

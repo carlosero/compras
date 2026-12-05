@@ -75,8 +75,9 @@ describe('the list screen', () => {
     const field = screen.getByLabelText('Añadir a la lista')
     await user.type(field, 'leche, 2 aguacates{Enter}')
     expect(field).toHaveValue('')
-    // Until the list learns sections (#7), what is new goes to Pasillos.
-    expect(names(section('Pasillos · 2'))).toEqual(['Leche', 'Aguacates, 2'])
+    // Each one in its section, at once.
+    expect(names(section('Produce · 1'))).toEqual(['Aguacates, 2'])
+    expect(names(section('Dairy · 1'))).toEqual(['Leche'])
     expect(screen.getByText('2 por comprar')).toBeInTheDocument()
     await vi.waitFor(() =>
       expect(server.state.items.map((i) => [i.name, i.quantity])).toEqual([
@@ -98,6 +99,41 @@ describe('the list screen', () => {
       'Dairy · 1',
       'Pasillos · 1',
     ])
+  })
+
+  it('puts each thing in its section, and remembers where you move it', async () => {
+    const { server, user } = setup()
+    const field = await screen.findByLabelText('Añadir a la lista')
+    await user.type(field, 'tortillas, leche, pechuga de pollo, fresas, jugo de naranja{Enter}')
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Produce · 1',
+      'Dairy · 1',
+      'Carnes · 1',
+      'Pasillos · 2',
+    ])
+    expect(names(section('Pasillos · 2'))).toEqual(['Tortillas', 'Jugo de naranja'])
+
+    await user.click(screen.getByRole('button', { name: 'Editar Tortillas' }))
+    const sheet = screen.getByRole('dialog', { name: 'Editar Tortillas' })
+    await user.click(within(sheet).getByRole('button', { name: 'Dairy' }))
+    expect(
+      within(sheet).getByText('La próxima vez, «Tortillas» irá directo a Dairy.'),
+    ).toBeInTheDocument()
+    await user.click(within(sheet).getByRole('button', { name: 'Pasillos' }))
+    expect(within(sheet).queryByText(/La próxima vez/)).not.toBeInTheDocument()
+    await user.click(within(sheet).getByRole('button', { name: 'Dairy' }))
+    await user.click(within(sheet).getByRole('button', { name: 'Listo' }))
+    // In the order they came: Tortillas first.
+    expect(names(section('Dairy · 2'))).toEqual(['Tortillas', 'Leche'])
+
+    // Gone and added again: straight to Dairy.
+    await user.click(screen.getByRole('button', { name: 'Editar Tortillas' }))
+    await user.click(screen.getByRole('button', { name: 'Borrar' }))
+    await user.type(field, 'Tortillas{Enter}')
+    expect(names(section('Dairy · 2'))).toEqual(['Leche', 'Tortillas'])
+    await vi.waitFor(() =>
+      expect(server.state.items.find((i) => i.name === 'Tortillas')?.section).toBe('dairy'),
+    )
   })
 
   it('tells when something was already there', async () => {

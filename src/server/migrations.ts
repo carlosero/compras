@@ -63,6 +63,20 @@ export const MIGRATIONS: readonly string[] = [
      updated_at  timestamptz NOT NULL DEFAULT now(),
      UNIQUE (list_id, name_key)
    );`,
+
+  // 4 · products: what each list learned of the names added to it: the
+  // section of the last time (a change by hand, `user`, wins over `auto`),
+  // and how often and when, for the suggestions.
+  `CREATE TABLE products (
+     list_id         uuid NOT NULL REFERENCES lists (id) ON DELETE CASCADE,
+     name_key        text NOT NULL CHECK (name_key <> ''),
+     name            text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+     section         text NOT NULL CHECK (section IN ('produce', 'dairy', 'meat', 'aisles')),
+     section_source  text NOT NULL CHECK (section_source IN ('auto', 'user')),
+     times_added     integer NOT NULL DEFAULT 1 CHECK (times_added >= 1),
+     last_added_at   timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (list_id, name_key)
+   );`,
 ]
 
 // Any constant works: it only has to be the same in every copy of the app.

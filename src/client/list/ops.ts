@@ -16,11 +16,19 @@ import {
   type RemoveItemResponse,
   type UpdateItemResponse,
 } from '../../shared/item'
-import { DEFAULT_SECTION, SECTIONS, type Section } from '../../shared/sections'
+import type { Product } from '../../shared/products'
+import { DEFAULT_SECTION, SECTIONS, type Section, type SectionId } from '../../shared/sections'
 import { itemKey } from '../../shared/text'
 
 /** An entry to add, already clean, always with its id. */
-export type NewEntry = Omit<AddItemInput, 'id'> & { id: string }
+export type NewEntry = Omit<AddItemInput, 'id'> & {
+  id: string
+  /**
+   * The section the list expects for it, to show it there at once. Only for
+   * the screen: the server decides, so it is not sent (see addInput).
+   */
+  guess?: SectionId
+}
 
 export type ListOp =
   | { kind: 'add'; at: string; entries: NewEntry[] }
@@ -60,7 +68,7 @@ function applyAdd(items: Item[], op: Extract<ListOp, { kind: 'add' }>): Item[] {
       id: entry.id,
       name: entry.name,
       quantity: entry.quantity ?? '',
-      section: entry.section ?? DEFAULT_SECTION,
+      section: entry.section ?? entry.guess ?? DEFAULT_SECTION,
       boughtAt: entry.boughtAt ?? null,
       createdAt: entry.createdAt ?? new Date(nextArrival++).toISOString(),
       updatedAt: op.at,
@@ -85,6 +93,11 @@ function applyUpdate(items: Item[], op: Extract<ListOp, { kind: 'update' }>): It
     updatedAt: op.at,
   }
   return items.map((item) => (item.id === op.id ? changed : item))
+}
+
+/** What is sent to the server to add an entry. */
+export function addInput({ guess: _guess, ...entry }: NewEntry): AddItemInput {
+  return entry
 }
 
 /** Applies one change to the items, as the server will. */
@@ -216,4 +229,41 @@ export function groupList(items: Item[]): ListView {
     bought,
     pendingCount: pending.length,
   }
+}
+
+type Placed = Pick<Item, 'name' | 'section'>
+
+/**
+ * What the list learns from names added (or back to pending), as the server
+ * does: one time more, now, in the section they went to. The last one first.
+ */
+export function rememberAdded(products: Product[], added: Placed[], at: string): Product[] {
+  if (added.length === 0) return products
+  const keys = products.map((product) => itemKey(product.name))
+  const fresh = new Map<string, Product>()
+  for (const item of added) {
+    const key = itemKey(item.name)
+    const before = fresh.get(key) ?? products[keys.indexOf(key)]
+    fresh.delete(key)
+    fresh.set(key, {
+      name: item.name,
+      section: item.section,
+      timesAdded: (before?.timesAdded ?? 0) + 1,
+      lastAddedAt: at,
+    })
+  }
+  return [
+    ...[...fresh.values()].reverse(),
+    ...products.filter((_, index) => !fresh.has(keys[index] ?? '')),
+  ]
+}
+
+/** A name moved to another section by hand: from now on it goes there. */
+export function rememberCorrection(products: Product[], item: Placed, at: string): Product[] {
+  const key = itemKey(item.name)
+  const known = products.find((product) => itemKey(product.name) === key)
+  if (!known) return [{ ...item, timesAdded: 1, lastAddedAt: at }, ...products]
+  return products.map((product) =>
+    product === known ? { ...product, name: item.name, section: item.section } : product,
+  )
 }

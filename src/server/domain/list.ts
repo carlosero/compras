@@ -13,9 +13,11 @@ import {
   type RemoveItemResponse,
   type UpdateItemResponse,
 } from '../../shared/item'
-import { DEFAULT_SECTION, type SectionId } from '../../shared/sections'
+import type { SectionId } from '../../shared/sections'
+import { classify } from '../../shared/sections/classify'
 import { itemKey } from '../../shared/text'
 import type { Sql } from '../sql'
+import { Products } from './products'
 
 interface ItemRow {
   id: string
@@ -122,11 +124,18 @@ export class Lists {
   /**
    * Adds several items in order. A name already in the list is not repeated
    * (see planAdd). A known id is a retry: it changes nothing. All or nothing:
-   * past 500 items, none is added.
+   * past 500 items, none is added. An entry without a section goes where
+   * classify says, with what the list learned; and every name added (or back
+   * to pending) is remembered, except what «Deshacer» brings back.
    */
   async addItems(listId: string, entries: AddItemEntry[]): Promise<AddItemsResponse | 'list_full'> {
     try {
       const { revision, value } = await this.change(listId, async (tx) => {
+        const products = new Products(tx)
+        const learned = await products.sections(
+          listId,
+          entries.filter((entry) => !entry.section).map((entry) => itemKey(entry.name)),
+        )
         const [stats] = await tx.query<{ n: number; last: Date | string | null }>(
           'SELECT count(*)::int AS n, max(created_at) AS last FROM items WHERE list_id = $1',
           [listId],
@@ -138,6 +147,8 @@ export class Lists {
         let changed = false
         const now = this.timestamp()
         const results: AddResult[] = []
+        // What the list learns from this change: added, or back to pending.
+        const remembered: Item[] = []
 
         for (const entry of entries) {
           let id = entry.id
@@ -172,7 +183,9 @@ export class Lists {
               [listId, byKey.id, plan.quantity, now],
             )
             if (!row) throw new Error('UPDATE returned no item')
-            results.push({ item: toItem(row), outcome: plan.outcome })
+            const item = toItem(row)
+            results.push({ item, outcome: plan.outcome })
+            if (plan.outcome === 'restored' && !entry.createdAt) remembered.push(item)
             changed = true
             continue
           }
@@ -189,7 +202,7 @@ export class Lists {
               entry.name,
               key,
               entry.quantity ?? '',
-              entry.section ?? DEFAULT_SECTION,
+              entry.section ?? classify(entry.name, learned),
               entry.boughtAt ? this.notAfterNow(entry.boughtAt) : null,
               entry.createdAt
                 ? this.notAfterNow(entry.createdAt)
@@ -198,10 +211,16 @@ export class Lists {
             ],
           )
           if (!row) throw new Error('INSERT returned no item')
-          results.push({ item: toItem(row), outcome: 'added' })
+          const item = toItem(row)
+          results.push({ item, outcome: 'added' })
+          // «Deshacer» brings back what was there: it teaches nothing new.
+          if (!entry.createdAt) remembered.push(item)
           count++
           changed = true
         }
+
+        for (const item of remembered) await products.added(listId, item, now)
+        if (remembered.length > 0) await products.trim(listId)
         return { changed, value: results }
       })
       return { revision, results: value }
@@ -211,7 +230,10 @@ export class Lists {
     }
   }
 
-  /** Renames, changes the quantity or the section, or marks as bought or pending. */
+  /**
+   * Renames, changes the quantity or the section, or marks as bought or
+   * pending. A change of section is a correction the list remembers.
+   */
   async updateItem(
     listId: string,
     id: string,
@@ -262,7 +284,14 @@ export class Lists {
           [listId, id, name, key, quantity, section, boughtAt, this.timestamp()],
         )
         if (!row) throw new Error('UPDATE returned no item')
-        return { changed: true, value: toItem(row) }
+        const item = toItem(row)
+        // Moved by hand: the next time, that name goes straight there.
+        if (section !== before.section) {
+          const products = new Products(tx)
+          await products.corrected(listId, item, this.timestamp())
+          await products.trim(listId)
+        }
+        return { changed: true, value: item }
       },
     )
     return typeof value === 'string' ? value : { revision, item: value }

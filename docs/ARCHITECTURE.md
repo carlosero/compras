@@ -41,7 +41,7 @@ src/
   client/
     main.tsx, App.tsx, api.ts
     routes/        Login, Register, List, Settings, Connect
-    list/          ops.ts (los cambios como datos, puros), store.ts (la lista, la cola y su envío), AddForm, ItemRow, ItemSheet
+    list/          ops.ts (los cambios como datos, puros), store.ts (la lista, lo aprendido, la cola y su envío), AddForm, ItemRow, ItemSheet
     pwa/           registro del service worker, instalación y badge
     ui/            Button, Dialog (también hoja inferior), TextField, Menu, Toaster…
     styles/        tokens.css, global.css
@@ -84,13 +84,14 @@ interface ListSnapshot {
 
 - `parseEntry(text)` → `{ name, quantity }[]`: separa por comas y saltos de línea; reconoce una cantidad al principio (número, decimal, fracción o «un/una/dos/tres…», con unidad opcional en español o inglés: g, kg, lb, oz, galón, litro, ml, paquete, caja, bolsa, lata, botella, docena, pack, box, bag, can, bottle, dozen…, y un «de» opcional) o un «x2» al final. El nombre queda con la primera letra en mayúscula.
 - `itemKey(name)`: minúsculas, sin acentos ni signos, espacios simples y cada palabra de más de 3 letras reducida a una raíz sencilla para que singular y plural coincidan: quitar una `s` final, luego una `e` final, y cambiar una `z` final por `c` y una `y` final por `i` («tomates» = «tomate», «limones» = «limón», «nueces» = «nuez», «berries» = «berry»). Es la clave de los duplicados, de lo aprendido, del diccionario y de las búsquedas por nombre. No tiene que ser perfecta: su tabla de pruebas manda.
-- `classify(name, learned)`: (1) lo aprendido de la lista por `itemKey`; (2) la frase completa en el diccionario; (3) la palabra núcleo: si la frase tiene «de», la primera palabra conocida («jugo de naranja» → jugo); si no, la última conocida («orange juice» → juice); (4) `aisles`. El cliente la usa para mostrar la sección al instante, también sin conexión; el servidor tiene la última palabra.
-- El diccionario (`src/shared/sections/dictionary.ts`) tiene palabras de las cuatro secciones (también las de Pasillos, para que «jugo», «salsa» o «pan» ganen como núcleo) y frases para las excepciones («crema de cacahuate» y «papas fritas» → Pasillos, «leche de almendra» → Dairy).
+- `classify(name, learned)`: (1) lo aprendido de la lista por `itemKey`; (2) una palabra de estante («lata», «congelado», «en polvo», «frozen», «canned»…) → `aisles`; (3) la frase conocida más larga que empiece antes del primer conector («de», «con», «sin», «para», «en», «al», «a», «sabor», «of», «with», «for», «in»…): «crema de cacahuate crujiente» → Pasillos, «hot dogs» → Carnes, pero «pan para hot dog» → Pasillos; (4) la palabra núcleo: la última conocida antes de ese conector (o de todo el nombre): «jugo de naranja» → jugo, «orange juice» → juice, «pechuga de pollo» → pechuga. Los sabores (frutas, hierbas, chocolate, café…) solo cuentan si no hay otra palabra conocida: «yogurt fresa» → yogurt, «leche chocolate» → leche. Si antes del conector no hay ninguna conocida, decide lo que viene después («bolsa de manzanas»); (5) `aisles`. El cliente la usa para mostrar la sección al instante, también sin conexión; el servidor tiene la última palabra.
+- El diccionario (`src/shared/sections/dictionary.ts`) tiene más de 300 palabras de las cuatro secciones, en español y en inglés (también las de Pasillos, para que «jugo», «salsa» o «pan» ganen como núcleo); frases para las excepciones («crema de cacahuate» y «papas fritas» → Pasillos, «leche de almendra» → Dairy, «leche condensada» → Pasillos), y las listas de sabores, palabras de estante y conectores. Su tabla de pruebas (`classify.test.ts`) tiene casos reales de las cuatro secciones.
 
 ### Reglas
 
 - El nombre es único en la lista por `itemKey`, sin importar el estado. Añadir uno que ya existe: si está pendiente, actualiza la cantidad (si trae una); si está comprado, vuelve a pendiente.
-- Cambiar la sección a mano guarda la corrección en `products` con origen `user`, que gana a `auto` hasta otra corrección.
+- Lo que se añade sin sección va donde dice `classify`, con lo aprendido de esa lista. Cada nombre añadido (o que vuelve a pendiente) suma una vez en `products` y guarda su sección con origen `auto`; lo que vuelve con «Deshacer» no enseña nada.
+- Cambiar la sección a mano guarda la corrección en `products` con origen `user` (con el nombre nuevo, si también se renombró), que gana a `auto` hasta otra corrección.
 - Límites: ≤ 500 artículos por lista, ≤ 50 por petición, ≤ 2000 entradas en `products` por lista (al pasarse, se olvidan las `auto` más antiguas).
 - Cada cambio sube `lists.revision` en la misma transacción. Lo que no cambia nada (marcar algo ya comprado, añadir un duplicado igual, borrar lo que ya no está) no la sube.
 - Orden de llegada: cada artículo nuevo recibe un `created_at` estrictamente creciente dentro de su lista (`max(ahora, último + 1 ms)`), y el cliente hace lo mismo al pintarlo. Lo que se añade de una vez, o en peticiones seguidas de 50, queda en el orden en que se escribió.
@@ -276,6 +277,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Lista local:** la última `ListSnapshot` y `products`, por cuenta, en `localStorage` (`compras:v1:<userId>:…`). Al abrir se pinta eso al instante y luego se pide la lista.
 - **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`). Se envían en orden y de una en una: al volver la conexión (`online`), al volver a la app y cada 10 s, con espera creciente hasta 60 s. Un error de red reintenta; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta esa operación y avisa.
 - **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
+- **Sección al instante:** al añadir, el cliente calcula con `classify` y `products` la sección prevista (`guess`) y pinta el artículo ahí; no la envía, porque decide el servidor, y su respuesta pone la definitiva. Lo que la lista aprende (añadir, mover a mano) se aplica también en local con las mismas reglas, y `products` se vuelve a pedir cuando la lista cambió en otra parte.
 - **Actualización sola:** con la app visible, `GET /api/list` con `If-None-Match` cada 15 s y al volver a la app (`visibilitychange`).
 - **Badge:** si existe `navigator.setAppBadge`, el icono de la app instalada muestra cuántos artículos faltan.
 
@@ -315,7 +317,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## Pruebas
 
-- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos, revisión y «Deshacer»; búsqueda de sugerencias).
+- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos, revisión, «Deshacer», sección prevista y lo aprendido; búsqueda de sugerencias).
 - **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP con un cliente del SDK y el flujo OAuth completo.
 - **Componentes** (Testing Library + jsdom): piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo) y la pantalla de la lista contra un servidor en memoria (`src/client/test/listServer.ts`).
 - **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`), service worker, MCP, OAuth y axe.
