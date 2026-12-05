@@ -124,7 +124,7 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 ## Privacidad y datos
 
 - Una cuenta por persona: el correo es el usuario y la contraseña se guarda con bcrypt. Sesiones de 30 días que se alargan mientras se usan; «Salir» la cierra.
-- No hay recuperación de contraseña ni se envían correos: si alguien la pierde, el dueño la cambia en la base (receta en el README).
+- Sin correos de ningún tipo: compras no usa ningún servicio de correo (ni verificación, ni códigos, ni enlaces, ni recuperación de contraseña). Cada persona recuerda su contraseña; si alguien la pierde, el dueño la cambia en la base (receta en el README).
 - Las sesiones, los tokens personales y los de OAuth se guardan solo como hash.
 - Datos en un Postgres del propio servidor (Coolify), con copia diaria automática (se guardan 14).
 - La web no se indexa y no hace peticiones a terceros (las fuentes son propias).
@@ -133,7 +133,6 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 
 - Compartir una lista con otra persona de la casa.
 - Varias listas o tiendas, con secciones propias o en otro orden.
-- Entrar con un código o un enlace que llega al correo; «olvidé mi contraseña».
 - Precios, presupuesto y cupones.
 - Avisos (por ejemplo, al llegar a la tienda) y listas que se repiten.
 - De una receta a la lista; escanear códigos de barras o fotos.
