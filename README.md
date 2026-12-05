@@ -10,10 +10,19 @@ Lista de compras personal que se ordena sola por secciones de la tienda (Produce
 
 ## Cómo desplegar
 
-compras vive en Coolify, en https://compras.carlosero.dev, con su base Postgres `compras-db`. Coolify lee este repo público y **no despliega solo**: tras subir a `main`, Claude lanza el despliegue con el MCP de Coolify (skill `despliega`), o el dueño lo hace desde el panel con «Redeploy».
+compras vive en Coolify, en https://compras.carlosero.dev, con su base Postgres `compras-db`. Coolify construye el `Dockerfile` de este repo público y **no despliega solo**: no hay webhook, así que un push a `main` no cambia producción. Tras subir a `main`, Claude lanza el despliegue con el MCP de Coolify (skill `despliega`), o el dueño lo hace desde el panel con «Redeploy».
 
-- La app recibe la base en `DATABASE_URL` (la «Postgres URL (internal)» de `compras-db`, secreta), que pone el dueño en Coolify, y su dirección pública en `APP_URL`.
-- Cuando exista (desde el #4), comprobación rápida: `curl https://compras.carlosero.dev/api/health` debe responder `{"ok":true,…}`.
+- La app recibe la base en `DATABASE_URL` (la «Postgres URL (internal)» de `compras-db`, secreta), que pone el dueño en Coolify, y su dirección pública en `APP_URL`. Sin `DATABASE_URL` no arranca.
+- Las migraciones corren solas al arrancar. El `HEALTHCHECK` de la imagen llama a `/api/health`, que también pregunta a la base: si la versión nueva no llega a Postgres, Coolify mantiene la anterior.
+- Cloudflare pone el HTTPS y llega al origen por HTTP; la app redirige a `https` lo que llega por `http` y no se deja indexar (`robots.txt` y `X-Robots-Tag`).
+- Comprobación rápida: `curl https://compras.carlosero.dev/api/health` debe responder `{"ok":true,…}`.
+
+Para probar la imagen en local contra el Postgres de `compose.yaml`:
+
+```bash
+docker build -t compras:local .
+docker run --rm -p 3200:3000 -e DATABASE_URL=postgres://compras:compras@host.docker.internal:5434/compras compras:local
+```
 
 ## Desarrollo
 
