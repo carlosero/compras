@@ -80,6 +80,22 @@ describe('loadConfig', () => {
     })
   })
 
+  it('reads the public address (APP_URL), or localhost without one', () => {
+    expect(loadConfig({ APP_URL: ' https://compras.example.com/ ' }, null)).toMatchObject({
+      appUrl: 'https://compras.example.com',
+      appUrlSet: true,
+    })
+    expect(loadConfig({ APP_URL: 'http://localhost:5173' }, null).appUrl).toBe(
+      'http://localhost:5173',
+    )
+    for (const APP_URL of [undefined, ' ', 'compras.example.com', 'ftp://compras.example.com']) {
+      expect(loadConfig({ APP_URL, PORT: '4000' }, null)).toMatchObject({
+        appUrl: 'http://localhost:4000',
+        appUrlSet: false,
+      })
+    }
+  })
+
   it('explains a missing DATABASE_URL without printing any connection string', () => {
     for (const production of [true, false]) {
       const message = missingDatabaseMessage(production)

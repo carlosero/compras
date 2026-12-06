@@ -10,6 +10,7 @@ import type {
   UpdateItemResponse,
 } from '../shared/item'
 import type { ProductsResponse } from '../shared/products'
+import type { CreatedTokenResponse, TokensResponse } from '../shared/tokens'
 
 /** An API failure with a message that can be shown to the user as is. */
 export class ApiError extends Error {
@@ -137,4 +138,11 @@ export const listApi = {
   clear: (scope: ClearScope) => request<ClearListResponse>('POST', '/list/clear', { scope }),
   /** What the list learned of the names it has had. */
   products: () => request<ProductsResponse>('GET', '/products'),
+}
+
+export const tokensApi = {
+  list: () => request<TokensResponse>('GET', '/tokens'),
+  /** The answer carries the token itself: the only time it is seen. */
+  create: (name: string) => request<CreatedTokenResponse>('POST', '/tokens', { name }),
+  revoke: (id: string) => request<void>('DELETE', `/tokens/${id}`),
 }

@@ -77,6 +77,27 @@ export const MIGRATIONS: readonly string[] = [
      last_added_at   timestamptz NOT NULL DEFAULT now(),
      PRIMARY KEY (list_id, name_key)
    );`,
+
+  // 5 · personal tokens (cpat_…), for the tools that let you set a header:
+  // only their SHA-256 is kept. Changing a password revokes them too.
+  `CREATE TABLE personal_tokens (
+     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     user_id       uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+     name          text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 60),
+     token_hash    text NOT NULL UNIQUE,
+     created_at    timestamptz NOT NULL DEFAULT now(),
+     last_used_at  timestamptz
+   );
+   CREATE INDEX personal_tokens_by_user ON personal_tokens (user_id, created_at);
+
+   CREATE OR REPLACE FUNCTION on_password_changed() RETURNS trigger
+   LANGUAGE plpgsql AS $$
+   BEGIN
+     DELETE FROM sessions WHERE user_id = NEW.id;
+     DELETE FROM personal_tokens WHERE user_id = NEW.id;
+     RETURN NEW;
+   END;
+   $$;`,
 ]
 
 // Any constant works: it only has to be the same in every copy of the app.

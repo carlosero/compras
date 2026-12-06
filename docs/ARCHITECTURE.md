@@ -25,23 +25,24 @@
 | Compilación | Vite (cliente) y tsup (servidor en un solo `dist/server/index.js`); `tsc` solo para comprobar tipos | Rápido y sin configuración extra |
 | Gestor de paquetes | npm (Node 24) | Sin instalar nada extra |
 
-En `dependencies` solo va lo que el servidor necesita en producción (Hono, `@hono/node-server`, Zod, `pg`, `bcryptjs` y el SDK de MCP). Lo del cliente lo empaqueta Vite, así que va en `devDependencies` y no entra en la imagen.
+En `dependencies` solo va lo que el servidor necesita en producción (Hono, `@hono/node-server`, Zod, `pg`, `bcryptjs` y el SDK de MCP, `@modelcontextprotocol/server`). Lo del cliente lo empaqueta Vite, así que va en `devDependencies` y no entra en la imagen; ahí va también `@modelcontextprotocol/client`, que solo usan las pruebas.
 
 ## Estructura
 
 ```
 src/
-  shared/          modelo, esquemas Zod, texto (parseEntry, itemKey), cuentas
+  shared/          modelo, esquemas Zod, texto (parseEntry, itemKey), cuentas, match.ts (findItem, findSection: lo que nombra el MCP), tokens.ts (tokens personales)
     sections/      SECTIONS, dictionary.ts, classify.ts
   server/          index.ts (arranque), app.ts (Hono), config.ts, sql.ts, migrations.ts, security.ts, https.ts
     domain/        list.ts, products.ts, accounts.ts, tokens.ts: la única capa que toca la base
-    routes/        auth, list (la lista y sus artículos), products, tokens, connections, oauth
-    mcp/           server.ts (herramientas), credentials.ts (token personal u OAuth), rateLimit.ts
+    routes/        auth, list (la lista y sus artículos), products, tokens, connections, oauth; request.ts (leer el cuerpo con Zod, ids uuid)
+    mcp/           server.ts (herramientas), http.ts (POST /mcp: host, credencial y límite), credentials.ts (token personal u OAuth), rateLimit.ts (cubeta por cuenta)
     oauth/         metadata.ts, clients.ts, authorize.ts, grants.ts, tokens.ts
   client/
     main.tsx, App.tsx, api.ts, session.ts, storage.ts (lo que guarda el dispositivo)
     routes/        Login, Register, List, Settings, Connect
     list/          ops.ts (los cambios como datos, puros), store.ts (la lista, lo aprendido, la cola y su envío), outbox.ts (la copia y la cola guardadas, por cuenta), sync.ts (conexión, vuelta a la app y refresco), suggest.ts (las sugerencias, puras), AddForm (combobox), ItemRow, ItemSheet
+    settings/      ConnectClaude, PersonalTokens, copy.ts (copiar y la dirección del MCP), when.ts (fechas de los tokens)
     pwa/           state.ts (lo que saben las pantallas), register.ts (service worker y versión nueva), install.ts, badge.ts
     ui/            Button, Dialog (también hoja inferior), TextField, Menu, Toaster…
     styles/        tokens.css, global.css
@@ -153,7 +154,7 @@ CREATE TABLE products (                          -- lo que la lista ha aprendido
 CREATE TABLE personal_tokens (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id       uuid NOT NULL REFERENCES users ON DELETE CASCADE,
-  name          text NOT NULL,
+  name          text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 60),
   token_hash    text NOT NULL UNIQUE,            -- SHA-256 de cpat_…
   created_at    timestamptz NOT NULL DEFAULT now(),
   last_used_at  timestamptz
@@ -196,7 +197,7 @@ CREATE TABLE oauth_tokens (
 
 - `sql.ts` es la única puerta a la base: `query` (una sentencia con `$1…`), `exec`, `transaction` y `close`. En producción va sobre un `pg.Pool` (5 conexiones); en las pruebas, sobre PGlite.
 - Migraciones en `migrations.ts`: una lista de SQL que solo crece, registrada en `schema_migrations`, aplicada al arrancar en una transacción con `pg_advisory_xact_lock` (por si durante un despliegue arrancan dos contenedores). Si fallan, el servidor no arranca.
-- `pgcrypto` (para `crypt()` y `gen_salt()`) y el trigger `users_password_changed`, que borra las sesiones y revoca los tokens de una cuenta cuando cambia su `password_hash`: restablecer una contraseña desde `psql` cierra todo lo abierto. La receta va en el README.
+- `pgcrypto` (para `crypt()` y `gen_salt()`) y el trigger `users_password_changed`, que borra las sesiones y los tokens personales de una cuenta cuando cambia su `password_hash` (los de OAuth se suman en el #12): restablecer una contraseña desde `psql` cierra todo lo abierto. La receta va en el README.
 - Todas las consultas filtran por la lista de quien llama: lo de otra cuenta responde 404, igual que lo que no existe. Un id que no es un uuid no existe (404) sin llegar a Postgres. Los textos con el carácter NUL se rechazan (400).
 - Las sesiones caducadas, los códigos de OAuth vencidos y los tokens caducados se borran al arrancar y una vez al día.
 
@@ -217,9 +218,9 @@ Todo bajo `/api`, en JSON y con `Cache-Control: no-store`. Un cuerpo que no pasa
 | DELETE | `/api/items/:id` | sí | `{ revision }`, también si ya no existía (así la cola sabe en qué revisión quedó) |
 | POST | `/api/list/clear` | sí | `{ scope: 'bought' \| 'all' }` → `{ revision, removed }` |
 | GET | `/api/products` | sí | `{ products: [{ name, section, timesAdded, lastAddedAt }] }`, para sugerencias y clasificación sin conexión |
-| GET | `/api/tokens` | sí | tokens personales: `{ tokens: [{ id, name, createdAt, lastUsedAt }] }` |
-| POST | `/api/tokens` | sí | `{ name }` → 201 `{ id, name, token }` (la única vez que se ve el token) |
-| DELETE | `/api/tokens/:id` | sí | revoca → 204 |
+| GET | `/api/tokens` | sí | tokens personales, del más nuevo al más antiguo: `{ tokens: [{ id, name, createdAt, lastUsedAt }] }` |
+| POST | `/api/tokens` | sí | `{ name }` (1–60) → 201 `{ id, name, createdAt, lastUsedAt, token }` (la única vez que se ve el token); 409 `too_many_tokens` si la cuenta ya tiene 20 |
+| DELETE | `/api/tokens/:id` | sí | revoca → 204; 404 si no existe (o es de otra cuenta) |
 | GET | `/api/connections` | sí | apps conectadas por OAuth: `{ connections: [{ clientId, clientName, connectedAt, lastUsedAt }] }` |
 | DELETE | `/api/connections/:clientId` | sí | revoca los tokens de ese cliente para la cuenta → 204 |
 | GET | `/api/oauth/client` | sí | `?client_id=` → `{ clientName }` para la pantalla «Conectar» |
@@ -229,7 +230,7 @@ Fuera de `/api`:
 
 | Método | Ruta | Qué hace |
 |---|---|---|
-| POST | `/mcp` | servidor MCP (ver «MCP»); GET y DELETE → 405 |
+| POST | `/mcp` | servidor MCP (ver «MCP»); cualquier otro método → 405 `method_not_allowed` con `Allow: POST` |
 | GET | `/.well-known/oauth-protected-resource` (y `/…/mcp`) | metadatos del recurso protegido (RFC 9728) |
 | GET | `/.well-known/oauth-authorization-server` (y `/…/*`) | metadatos del servidor de autorización (RFC 8414) |
 | POST | `/oauth/register` | registro dinámico de clientes (RFC 7591) |
@@ -240,22 +241,28 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## MCP
 
-- `POST /mcp`, Streamable HTTP **sin estado**: en cada petición se resuelve la cuenta y se crea un `McpServer` cuyas herramientas trabajan sobre la lista de esa cuenta y nada más. Las herramientas llaman a `src/server/domain/`, igual que la API: el MCP no tiene SQL propio.
-- **Credenciales**, en este orden: `x-api-key: cpat_…` (token personal) y `Authorization: Bearer …` (`coa_…` de OAuth o `cpat_…`). Se distinguen por el prefijo. `x-api-key` va primero porque los clientes MCP gestionan `Authorization` por su cuenta y pueden pisarla.
-- Sin credencial válida → 401 con `WWW-Authenticate: Bearer resource_metadata="https://compras.carlosero.dev/.well-known/oauth-protected-resource"`. Sin esa cabecera, Claude no descubre el OAuth.
-- **Límite** por cuenta: ráfaga de 60 y 1 por segundo → 429 (en memoria: la app corre en un solo contenedor).
-- La protección contra DNS rebinding del SDK solo admite el host de `APP_URL` y `localhost`.
-- **Herramientas** (descripciones en español; `section` acepta el id o la etiqueta, sin importar mayúsculas):
+- `POST /mcp`, Streamable HTTP **sin estado** (`mcp/http.ts`): en cada petición se resuelve la cuenta y se crea un `McpServer` cuyas herramientas trabajan sobre la lista de esa cuenta y nada más. Las herramientas llaman a `src/server/domain/`, igual que la API: el MCP no tiene SQL propio. Todas las respuestas llevan `Cache-Control: no-store`.
+- **Orden de las comprobaciones:** host, método, credencial y límite; solo entonces la petición llega al SDK.
+- **Host:** la protección contra DNS rebinding del SDK solo admite el host de `APP_URL` y `localhost`; cualquier otro → 403.
+- **Método:** solo POST; cualquier otro → 405 `method_not_allowed` con `Allow: POST`.
+- **Credenciales**, en este orden: `x-api-key: cpat_…` (token personal) y `Authorization: Bearer …` (`cpat_…`, y `coa_…` de OAuth cuando llegue el #12). Si llegan las dos, gana `x-api-key`: los clientes MCP gestionan `Authorization` por su cuenta y pueden pisarla. La clase se distingue por el prefijo, así que cada una es una sola búsqueda por hash; lo que no tiene la forma de un token (prefijo y 43 caracteres base64url) no llega a la base.
+- **401** (`unauthorized`): sin credencial, con `WWW-Authenticate: Bearer resource_metadata="${APP_URL}/.well-known/oauth-protected-resource"`; con una credencial que no vale (inventada, revocada o mal formada), la misma cabecera con `error="invalid_token"` delante. Sin esa cabecera, Claude no descubre el OAuth.
+- **Último uso:** `last_used_at` de un token personal se escribe como mucho una vez por minuto, no en cada petición.
+- **Límite** por cuenta (`mcp/rateLimit.ts`): una cubeta con ráfaga de 60 que se rellena a 1 por segundo; pasado el límite → 429 `too_many_requests` con `Retry-After` (en memoria: la app corre en un solo contenedor). Además, por IP, 60 credenciales rechazadas en 10 minutos dejan de buscarse en la base durante 10 minutos (429); una petición sin credencial sigue recibiendo su 401.
+- **Sin suscripciones:** las herramientas no cambian nunca, así que el servidor anuncia `tools.listChanged: false` y rechaza cada `subscriptions/listen` del protocolo 2026 (`maxSubscriptions: 0`): no quedan flujos abiertos sin nada que enviar.
+- **Herramientas** (descripciones en español; `section` acepta el id o la etiqueta, sin importar mayúsculas, acentos ni plurales: «carne», «Meat»). Cada una responde con un texto para el modelo y los mismos datos en `structuredContent`; en la salida, `section` va con su etiqueta (Produce, Dairy, Carnes, Pasillos):
 
-  | Herramienta | Entrada | Resultado |
+  | Herramienta | Entrada | `structuredContent` |
   |---|---|---|
-  | `list_items` | `{ section?, status?: 'pending' \| 'bought' \| 'all' }` (por defecto `pending`) | texto agrupado por sección y `{ items: [{ id, name, quantity, section, bought }] }` |
-  | `add_items` | `{ items: [{ name, quantity?, section? }] }` (1–50) | por artículo: añadido, ya estaba (y si cambió la cantidad) o vuelve a pendiente, con su sección |
-  | `mark_bought` | `{ items: string[] (1–50, nombre o id), bought?: boolean }` (por defecto `true`) | los que cambiaron, los que ya estaban así y los que no encontró |
-  | `remove_items` | `{ items: string[] }` (1–50, nombre o id) | los quitados y los que no encontró |
-  | `clear_list` | `{ scope: 'bought' \| 'all' }` | cuántos quitó |
+  | `list_items` | `{ section?, status?: 'pending' \| 'bought' \| 'all' }` (por defecto `pending`) | `{ items: [{ id, name, quantity, section, bought }] }`: lo pendiente en el orden de la tienda y luego lo comprado; el texto lo agrupa por sección |
+  | `add_items` | `{ items: [{ name, quantity?, section? }] }` (1–50) | `{ results: [{ id, name, quantity, section, bought, outcome }] }`, con `outcome` = `added` · `updated` · `restored` · `unchanged` |
+  | `mark_bought` | `{ items: string[] (1–50, nombre o id), bought?: boolean }` (por defecto `true`) | `{ changed, unchanged, notFound, ambiguous: [{ name, candidates }] }` (nombres) |
+  | `remove_items` | `{ items: string[] }` (1–50, nombre o id) | `{ removed, notFound, ambiguous: [{ name, candidates }] }` (nombres) |
+  | `clear_list` | `{ scope: 'bought' \| 'all' }` | `{ removed }` (cuántos quitó) |
 
-- Los nombres se buscan con `itemKey`. Si uno no aparece o coincide con varios, esa parte no se cambia y la respuesta lo dice (con los candidatos).
+- En `add_items`, un nombre sin `quantity` pasa por `parseEntry`, como en la caja de la app: «2 aguacates» → Aguacates · 2, y con comas son varios. Una sección que no existe, un nombre que no pasa la validación o una lista que pasaría de 500 artículos no añaden nada y responden con `isError` y el motivo.
+- **Nombres** (`findItem` en `shared/match.ts`): primero el id del artículo; luego el mismo `itemKey`; si no, una coincidencia parcial: los artículos que tienen todas las palabras, en cualquier orden («cilantro» → «Cilantro fresco»). Una sola coincidencia parcial cuenta como encontrada; si hay varias, la referencia es ambigua: esa parte no cambia nada y la respuesta da los candidatos. Lo que no aparece, igual: no cambia y la respuesta lo dice. `mark_bought` y `remove_items` hacen todo en un solo cambio, y un artículo nombrado dos veces cambia una sola vez.
+- Un error interno no se muestra: la herramienta responde con `isError` y un texto genérico, y el detalle queda en el log.
 - El servidor declara `instructions` con las secciones, su orden y ejemplos, para que el modelo elija bien la sección cuando la indica.
 - Cada cambio sube la revisión: la app abierta lo recoge en su siguiente actualización (≤ 15 s).
 
@@ -289,11 +296,11 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## Seguridad
 
-- **Cuentas**: el usuario es el correo, validado (`shared/account.ts`, el mismo en cliente y servidor) y guardado en minúsculas. No se envía ningún correo ni hay recuperación de contraseña: el dueño la cambia en la base con `crypt()` (ver README), y eso cierra las sesiones de esa cuenta.
+- **Cuentas**: el usuario es el correo, validado (`shared/account.ts`, el mismo en cliente y servidor) y guardado en minúsculas. No se envía ningún correo ni hay recuperación de contraseña: el dueño la cambia en la base con `crypt()` (ver README), y eso cierra las sesiones de esa cuenta y revoca sus tokens personales.
 - **Contraseñas**: de 10 a 72 caracteres (72 bytes es el límite de bcrypt), bcrypt con coste 12 (`bcryptjs`, sin módulos nativos). Si el correo no tiene cuenta, se compara igual contra un hash de relleno, para que el tiempo de respuesta no delate qué correos existen.
 - **Sesión**: un token aleatorio de 32 bytes en la cookie `compras_session` (`HttpOnly`, `Secure` en producción, `SameSite=Lax`); en la base solo su SHA-256. Dura 30 días y se renueva sola (como mucho una vez al día) mientras se usa.
 - **Registro**: abierto salvo con `COMPRAS_SIGNUP=closed`. Como mucho 3 cuentas nuevas por IP y hora.
-- **Intentos**: en memoria, por IP (`CF-Connecting-IP` si existe; si no, la dirección del socket) y por cuenta: 5 fallos en 15 min bloquean esa IP 15 min y 10 fallos en 15 min bloquean esa cuenta 15 min. Responde 429 con `Retry-After`.
+- **Intentos**: en memoria, por IP (`CF-Connecting-IP` si existe; si no, la dirección del socket) y por cuenta: 5 fallos en 15 min bloquean esa IP 15 min y 10 fallos en 15 min bloquean esa cuenta 15 min. En `/mcp`, 60 credenciales rechazadas en 10 min bloquean esa IP 10 min. Responde 429 con `Retry-After`.
 - **CSRF**: bajo `/api`, los métodos que cambian datos exigen `Content-Type: application/json` y, si llega `Origin`, que su host coincida con `Host`. `/mcp` y `/oauth/*` no usan cookies (credenciales en cabecera o PKCE), así que esta regla no se les aplica.
 - **Cabeceras**: CSP `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow` y `robots.txt` con `Disallow: /`.
 - **HTTPS**: Cloudflare pone el certificado y llega al origen por HTTP. Si la cabecera `CF-Visitor` indica `http`, la app redirige (301) a `https`. HSTS solo cuando la petición llegó por https.
@@ -315,7 +322,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 | Variable | Para qué | Desarrollo | Producción |
 |---|---|---|---|
 | `DATABASE_URL` | conexión a Postgres (obligatoria: sin ella el servidor no arranca) | la de `compose.yaml` (`.env.example`) | la URL interna de `compras-db`; la pone el dueño en Coolify |
-| `APP_URL` | dirección pública: emisor de OAuth y dirección del MCP | `http://localhost:5173` | `https://compras.carlosero.dev` (ya puesta en Coolify) |
+| `APP_URL` | origen público de la app: emisor de OAuth y dirección del MCP, que solo atiende a su host (y a `localhost`). Sin ella (o si no es una dirección http/https), `http://localhost:PORT`; en producción el servidor avisa en el log al arrancar | `http://localhost:5173` (la de Vite) | `https://compras.carlosero.dev` (ya puesta en Coolify) |
 | `COMPRAS_SIGNUP` | `closed` cierra el registro de cuentas nuevas | abierto | abierto (el dueño puede cerrarlo) |
 | `COMPRAS_DEV_EMAIL`, `COMPRAS_DEV_PASSWORD` | cuenta que se crea al arrancar si no existe | las de `.env.example` | se ignoran |
 | `PORT` | puerto HTTP | `3000` | `3000` |
@@ -324,7 +331,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 ## Pruebas
 
 - **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos y esperas, descartes, 401, revisión y fusión con una nueva, «Deshacer», sección prevista y lo aprendido; la copia y la cola guardadas al cerrar y abrir; la sesión con la cuenta recordada; búsqueda de sugerencias).
-- **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP con un cliente del SDK y el flujo OAuth completo.
+- **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP: el 401 sin credencial, con un token inventado y con uno revocado, el 403 de otro host, el 405, los dos 429 (por cuenta y por IP), el rechazo de `subscriptions/listen`, el aislamiento entre dos cuentas y cada herramienta (duplicados, sección por id o por etiqueta, nombres parciales, ambiguos o inexistentes, vaciar), con un cliente del SDK (`@modelcontextprotocol/client`) contra la app Hono; también `/api/tokens`, la cubeta del límite, `findItem` y `findSection`. Y el flujo OAuth completo.
 - **Componentes** (Testing Library + jsdom): piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo) y la pantalla de la lista contra un servidor en memoria (`src/client/test/listServer.ts`).
 - **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`: los cambios esperan aunque se recargue y se envían al volver; mientras tanto no se mira el servidor, porque con el service worker al mando Chromium puede dejar salir una petición que da por fallida), lo que cambia fuera apareciendo solo, service worker, MCP, OAuth y axe. Que Chrome pueda instalarla se comprueba con DevTools (`Page.getInstallabilityErrors`) en un perfil propio y con el Chromium completo: en los contextos de siempre de Playwright Chrome no lo evalúa.
 - `npm run check` = tipos + lint + pruebas. Tiene que pasar antes de cada commit; la CI de GitHub ejecuta lo mismo en cada push a `main`.

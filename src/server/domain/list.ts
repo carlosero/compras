@@ -13,6 +13,7 @@ import {
   type RemoveItemResponse,
   type UpdateItemResponse,
 } from '../../shared/item'
+import { findItem, type ItemMatch } from '../../shared/match'
 import type { SectionId } from '../../shared/sections'
 import { classify } from '../../shared/sections/classify'
 import { itemKey } from '../../shared/text'
@@ -50,6 +51,32 @@ function toItem(row: ItemRow): Item {
 }
 
 class ListFullError extends Error {}
+
+/**
+ * What a name (or id) given from outside the app did: the item it meant, or
+ * why there was none (see findItem).
+ */
+export type ByName<Outcome extends string> =
+  | { ref: string; outcome: Outcome; item: Item }
+  | { ref: string; outcome: 'not_found' }
+  | { ref: string; outcome: 'ambiguous'; candidates: Item[] }
+
+export type MarkOutcome = 'changed' | 'unchanged'
+
+export interface ByNameResponse<Outcome extends string> {
+  revision: number
+  results: ByName<Outcome>[]
+}
+
+/** A name that meant no item, as a result. */
+function unmatched(
+  ref: string,
+  match: Exclude<ItemMatch, { kind: 'found' }>,
+): Exclude<ByName<never>, { item: Item }> {
+  return match.kind === 'ambiguous'
+    ? { ref, outcome: 'ambiguous', candidates: match.candidates }
+    : { ref, outcome: 'not_found' }
+}
 
 /**
  * Everything that changes a list, for the API and the MCP alike. Every change
@@ -295,6 +322,83 @@ export class Lists {
       },
     )
     return typeof value === 'string' ? value : { revision, item: value }
+  }
+
+  /** The items of a list in order of arrival, inside a change. */
+  private async itemsOf(tx: Sql, listId: string): Promise<Item[]> {
+    const rows = await tx.query<ItemRow>(
+      `SELECT ${COLUMNS} FROM items WHERE list_id = $1 ORDER BY created_at, id`,
+      [listId],
+    )
+    return rows.map(toItem)
+  }
+
+  /**
+   * Marks as bought (or back to pending) the items named, by name or id, all
+   * in one change. A name that fits no item, or several, changes nothing and
+   * comes back as such. An item named twice changes once.
+   */
+  async markByName(
+    listId: string,
+    refs: string[],
+    bought: boolean,
+  ): Promise<ByNameResponse<MarkOutcome>> {
+    const { revision, value } = await this.change(listId, async (tx) => {
+      const items = await this.itemsOf(tx, listId)
+      const done = new Map<string, { outcome: MarkOutcome; item: Item }>()
+      const results: ByName<MarkOutcome>[] = []
+      const now = this.timestamp()
+      for (const ref of refs) {
+        const match = findItem(items, ref)
+        if (match.kind !== 'found') {
+          results.push(unmatched(ref, match))
+          continue
+        }
+        let result = done.get(match.item.id)
+        if (!result) {
+          if ((match.item.boughtAt !== null) === bought) {
+            result = { outcome: 'unchanged', item: match.item }
+          } else {
+            const [row] = await tx.query<ItemRow>(
+              `UPDATE items SET bought_at = $3, updated_at = $4
+               WHERE list_id = $1 AND id = $2
+               RETURNING ${COLUMNS}`,
+              [listId, match.item.id, bought ? now : null, now],
+            )
+            if (!row) throw new Error('UPDATE returned no item')
+            result = { outcome: 'changed', item: toItem(row) }
+          }
+          done.set(match.item.id, result)
+        }
+        results.push({ ref, ...result })
+      }
+      const changed = [...done.values()].some((result) => result.outcome === 'changed')
+      return { changed, value: results }
+    })
+    return { revision, results: value }
+  }
+
+  /** Removes the items named, by name or id, all in one change (see markByName). */
+  async removeByName(listId: string, refs: string[]): Promise<ByNameResponse<'removed'>> {
+    const { revision, value } = await this.change(listId, async (tx) => {
+      const items = await this.itemsOf(tx, listId)
+      const results = refs.map((ref): ByName<'removed'> => {
+        const match = findItem(items, ref)
+        return match.kind === 'found'
+          ? { ref, outcome: 'removed', item: match.item }
+          : unmatched(ref, match)
+      })
+      const ids = [
+        ...new Set(
+          results.flatMap((result) => (result.outcome === 'removed' ? [result.item.id] : [])),
+        ),
+      ]
+      for (const id of ids) {
+        await tx.query('DELETE FROM items WHERE list_id = $1 AND id = $2', [listId, id])
+      }
+      return { changed: ids.length > 0, value: results }
+    })
+    return { revision, results: value }
   }
 
   /** Removes an item; removing one that is not there is not an error. */

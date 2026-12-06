@@ -11,42 +11,9 @@ import {
   type UpdateItemResponse,
   updateItemBodySchema,
 } from '../../shared/item'
-import type { z } from '../../shared/zod'
 import type { Lists } from '../domain/list'
 import { type AppEnv, sessionUser } from './auth'
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-type Parsed<T> = { ok: true; data: T } | { ok: false; response: Response }
-
-/** The JSON body checked against `schema`, or the 400 to answer. */
-async function readBody<S extends z.ZodType>(
-  c: Context<AppEnv>,
-  schema: S,
-): Promise<Parsed<z.output<S>>> {
-  const body: unknown = await c.req.json().catch(() => undefined)
-  if (body === undefined) {
-    return {
-      ok: false,
-      response: c.json<ApiErrorBody>(
-        { error: 'No se entendió la petición: se esperaba JSON.', code: 'bad_request' },
-        400,
-      ),
-    }
-  }
-  const result = schema.safeParse(body)
-  if (!result.success) {
-    const details = [...new Set(result.error.issues.map((issue) => issue.message))]
-    return {
-      ok: false,
-      response: c.json<ApiErrorBody>(
-        { error: details[0] ?? 'Revisa los datos.', code: 'bad_request', details },
-        400,
-      ),
-    }
-  }
-  return { ok: true, data: result.data }
-}
+import { isUuid, readBody } from './request'
 
 function notFound(c: Context<AppEnv>) {
   return c.json<ApiErrorBody>(
@@ -108,7 +75,7 @@ export function listRoutes(lists: Lists): Hono<AppEnv> {
 
   app.patch('/items/:id', async (c) => {
     const id = c.req.param('id')
-    if (!UUID.test(id)) return notFound(c)
+    if (!isUuid(id)) return notFound(c)
     const body = await readBody(c, updateItemBodySchema)
     if (!body.ok) return body.response
     const result = await lists.updateItem(sessionUser(c).listId, id, body.data)
@@ -126,8 +93,7 @@ export function listRoutes(lists: Lists): Hono<AppEnv> {
   app.delete('/items/:id', async (c) => {
     const { listId } = sessionUser(c)
     const id = c.req.param('id')
-    if (!UUID.test(id))
-      return c.json<RemoveItemResponse>({ revision: await lists.revision(listId) })
+    if (!isUuid(id)) return c.json<RemoveItemResponse>({ revision: await lists.revision(listId) })
     return c.json<RemoveItemResponse>(await lists.removeItem(listId, id))
   })
 

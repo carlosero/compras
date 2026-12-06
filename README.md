@@ -12,7 +12,7 @@ Lista de compras personal que se ordena sola por secciones de la tienda (Produce
 
 compras vive en Coolify, en https://compras.carlosero.dev, con su base Postgres `compras-db`. Coolify construye el `Dockerfile` de este repo público y **no despliega solo**: no hay webhook, así que un push a `main` no cambia producción. Tras subir a `main`, Claude lanza el despliegue con el MCP de Coolify (skill `despliega`), o el dueño lo hace desde el panel con «Redeploy».
 
-- La app recibe la base en `DATABASE_URL` (la «Postgres URL (internal)» de `compras-db`, secreta), que pone el dueño en Coolify, y su dirección pública en `APP_URL`. Sin `DATABASE_URL` no arranca.
+- La app recibe la base en `DATABASE_URL` (la «Postgres URL (internal)» de `compras-db`, secreta), que pone el dueño en Coolify, y su dirección pública en `APP_URL` (`https://compras.carlosero.dev`): es el emisor de OAuth y la dirección del MCP, que solo atiende a ese host. Sin `DATABASE_URL` no arranca; sin `APP_URL` arranca con `http://localhost:PORT`, avisa en el log y Claude no puede conectarse.
 - Las migraciones corren solas al arrancar. El `HEALTHCHECK` de la imagen llama a `/api/health`, que también pregunta a la base: si la versión nueva no llega a Postgres, Coolify mantiene la anterior.
 - Cloudflare pone el HTTPS y llega al origen por HTTP; la app redirige a `https` lo que llega por `http` y no se deja indexar (`robots.txt` y `X-Robots-Tag`).
 - Comprobación rápida: `curl https://compras.carlosero.dev/api/health` debe responder `{"ok":true,…}`.
@@ -34,13 +34,13 @@ psql -n -U postgres compras
 
 (`-n` apaga el historial de `psql`, para que la contraseña no quede guardada en el servidor.)
 
-Poner una contraseña nueva (de 10 a 72 caracteres, como en la app; una comilla simple se escribe doble, `''`). Cierra todas las sesiones de esa cuenta:
+Poner una contraseña nueva (de 10 a 72 caracteres, como en la app; una comilla simple se escribe doble, `''`). Cierra todas las sesiones de esa cuenta y revoca sus tokens personales (lo hace un trigger de la base), así que lo que estuviera conectado con un token tendrá que usar uno nuevo:
 
 ```sql
 UPDATE users SET password_hash = crypt('la-contraseña-nueva', gen_salt('bf', 12)) WHERE email = 'persona@example.com';
 ```
 
-Borrar una cuenta, con su lista, sus sesiones y sus conexiones:
+Borrar una cuenta, con su lista, sus sesiones, sus tokens personales y sus conexiones:
 
 ```sql
 DELETE FROM users WHERE email = 'persona@example.com';

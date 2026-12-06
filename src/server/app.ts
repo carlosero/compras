@@ -7,12 +7,16 @@ import type { ServerConfig } from './config'
 import { Accounts } from './domain/accounts'
 import { Lists } from './domain/list'
 import { Products } from './domain/products'
+import { PersonalTokens } from './domain/tokens'
 import { describeError } from './errors'
 import { httpsOnly } from './https'
 import { type AuthLimiters, defaultAuthLimiters } from './limits'
+import { mcpRoutes } from './mcp/http'
+import { MCP_RATE_LIMIT, TokenBuckets } from './mcp/rateLimit'
 import { type AppEnv, type AuthDeps, authRoutes, loadSession, requireSession } from './routes/auth'
 import { listRoutes } from './routes/list'
 import { productRoutes } from './routes/products'
+import { tokenRoutes } from './routes/tokens'
 import { csrfGuard, ROBOTS_TXT, securityHeaders } from './security'
 import { ping, type Sql } from './sql'
 import { mountClient } from './static'
@@ -21,6 +25,8 @@ export interface AppDeps {
   config: ServerConfig
   sql: Sql
   limiters?: AuthLimiters
+  /** The limit of /mcp per account. */
+  mcpLimiter?: TokenBuckets
   now?: () => number
   /** bcrypt cost; the tests lower it to stay fast. */
   bcryptCost?: number
@@ -34,6 +40,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   const accounts = new Accounts(sql, now)
   const lists = new Lists(sql, now)
   const products = new Products(sql)
+  const tokens = new PersonalTokens(sql, now)
   const authDeps: AuthDeps = {
     accounts,
     limiters: deps.limiters ?? defaultAuthLimiters(),
@@ -99,9 +106,24 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.use('/api/*', requireSession())
   app.route('/api', listRoutes(lists))
   app.route('/api', productRoutes(products))
+  app.route('/api', tokenRoutes(tokens))
 
   app.all('/api/*', (c) =>
     c.json<ApiErrorBody>({ error: 'No encontrado.', code: 'not_found' }, 404),
+  )
+
+  // The MCP for Claude: credentials in a header, never the session cookie.
+  app.route(
+    '/',
+    mcpRoutes({
+      appUrl: config.appUrl,
+      lists,
+      tokens,
+      limiter: deps.mcpLimiter ?? new TokenBuckets(MCP_RATE_LIMIT),
+      failedByIp: authDeps.limiters.mcpFailedByIp,
+      now,
+      maxBodyBytes: MAX_BODY_BYTES,
+    }),
   )
 
   if (config.clientDir) mountClient(app, config.clientDir)

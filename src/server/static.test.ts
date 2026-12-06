@@ -60,7 +60,8 @@ describe('the built client', () => {
     'leaves %s to the server',
     async (path) => {
       const res = await app.request(path)
-      expect(res.status).toBe(404)
+      expect(res.status).toBeGreaterThanOrEqual(400)
+      expect(res.headers.get('content-type') ?? '').not.toContain('text/html')
       expect(await res.text()).not.toContain('<title>Compras</title>')
     },
   )

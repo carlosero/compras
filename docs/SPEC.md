@@ -110,7 +110,7 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 | `remove_items` | quita artículos concretos | «quita el cilantro» |
 | `clear_list` | quita lo comprado o vacía la lista entera | «limpia lo comprado», «vacía la lista» |
 
-- Claude se refiere a los artículos por su nombre (sin importar mayúsculas, acentos ni plurales). Si un nombre no está o es ambiguo, la herramienta no cambia nada de eso y lo dice.
+- Claude se refiere a los artículos por su nombre (sin importar mayúsculas, acentos ni plurales). Basta con parte del nombre si solo un artículo la tiene («cilantro» para «Cilantro fresco»). Si un nombre no está o es ambiguo, la herramienta no cambia nada de eso y lo dice, con los candidatos.
 - Lo que hace Claude aparece solo en la app abierta en unos segundos.
 - Se conecta con OAuth desde Claude en la web, el escritorio y el teléfono (conector personalizado), o con un token personal desde Claude Code.
 

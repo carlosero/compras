@@ -2,6 +2,8 @@ import { Link } from 'wouter'
 import { install } from '../pwa/install'
 import { usePwa } from '../pwa/state'
 import { useSession } from '../session'
+import { ConnectClaude } from '../settings/ConnectClaude'
+import { PersonalTokens } from '../settings/PersonalTokens'
 import { Button } from '../ui/Button'
 import { BackIcon } from '../ui/icons'
 import { useDocumentTitle } from '../useDocumentTitle'
@@ -45,7 +47,7 @@ function InstallApp() {
   )
 }
 
-/** «Ajustes»: the account and installing the app; connecting Claude comes later. */
+/** «Ajustes»: the account, installing the app and connecting Claude. */
 export function Settings() {
   useDocumentTitle('Ajustes')
   const email = useSession((state) => state.user?.email)
@@ -82,6 +84,9 @@ export function Settings() {
           <InstallApp />
         </div>
       </section>
+
+      <ConnectClaude />
+      <PersonalTokens />
     </main>
   )
 }

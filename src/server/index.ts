@@ -55,6 +55,11 @@ if (config.devAccount) {
 }
 
 if (!config.signupOpen) console.log('El registro de cuentas nuevas está cerrado (COMPRAS_SIGNUP).')
+if (config.production && !config.appUrlSet) {
+  console.warn(
+    `Falta APP_URL (la dirección pública de la app): el MCP solo atiende en ${config.appUrl} y Claude no puede conectarse.`,
+  )
+}
 
 // Expired rows are useless: they go now and once a day.
 const cleanupTasks: CleanupTask[] = [

@@ -30,6 +30,7 @@ export default defineConfig({
         env: {
           NODE_ENV: 'production',
           PORT: String(E2E_PORT),
+          APP_URL: `http://localhost:${E2E_PORT}`,
           DATABASE_URL: e2eDatabaseUrl(),
         },
       },

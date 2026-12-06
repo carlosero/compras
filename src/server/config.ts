@@ -14,6 +14,25 @@ export interface ServerConfig {
   devAccount: DevAccount | null
   /** Built client (`dist/client`) to serve, or null to serve only the API. */
   clientDir: string | null
+  /**
+   * The public address (APP_URL), as an origin: the address of the MCP and the
+   * OAuth issuer. Without a valid one, http://localhost and the port.
+   */
+  appUrl: string
+  /** Whether APP_URL gave it (in production it has to). */
+  appUrlSet: boolean
+}
+
+/** The origin of an http(s) address, or null if it is not one. */
+function publicOrigin(value: string | undefined): string | null {
+  const text = value?.trim()
+  if (!text) return null
+  try {
+    const url = new URL(text)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null
+  } catch {
+    return null
+  }
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv, clientDir: string | null): ServerConfig {
@@ -21,14 +40,18 @@ export function loadConfig(env: NodeJS.ProcessEnv, clientDir: string | null): Se
   const production = env.NODE_ENV === 'production'
   const devEmail = env.COMPRAS_DEV_EMAIL?.trim()
   const devPassword = env.COMPRAS_DEV_PASSWORD
+  const httpPort = Number.isInteger(port) && port > 0 ? port : 3000
+  const appUrl = publicOrigin(env.APP_URL)
   return {
     production,
-    port: Number.isInteger(port) && port > 0 ? port : 3000,
+    port: httpPort,
     databaseUrl: env.DATABASE_URL?.trim() || null,
     signupOpen: env.COMPRAS_SIGNUP?.trim().toLowerCase() !== 'closed',
     devAccount:
       !production && devEmail && devPassword ? { email: devEmail, password: devPassword } : null,
     clientDir,
+    appUrl: appUrl ?? `http://localhost:${httpPort}`,
+    appUrlSet: appUrl !== null,
   }
 }
 

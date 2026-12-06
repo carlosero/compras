@@ -61,6 +61,11 @@ export interface AuthLimiters {
   loginByAccount: RateLimiter
   /** New accounts from one IP: 3 in an hour block it for an hour. */
   signupByIp: RateLimiter
+  /**
+   * Credentials /mcp refused from one IP (each one costs a lookup): 60 in 10
+   * minutes block that IP's credentials for 10 minutes.
+   */
+  mcpFailedByIp: RateLimiter
 }
 
 export function defaultAuthLimiters(): AuthLimiters {
@@ -68,5 +73,6 @@ export function defaultAuthLimiters(): AuthLimiters {
     loginByIp: new RateLimiter({ max: 5, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE }),
     loginByAccount: new RateLimiter({ max: 10, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE }),
     signupByIp: new RateLimiter({ max: 3, windowMs: 60 * MINUTE, blockMs: 60 * MINUTE }),
+    mcpFailedByIp: new RateLimiter({ max: 60, windowMs: 10 * MINUTE, blockMs: 10 * MINUTE }),
   }
 }

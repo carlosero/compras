@@ -110,3 +110,96 @@
   color: var(--ink);
   font-weight: 600;
 }
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.danger {
+  color: var(--danger);
+}
+
+/* «Conectar con Claude» */
+
+.address {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* «Tokens personales» */
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rows > li + li,
+.divided {
+  border-top: 1px solid var(--line);
+}
+
+.card > .divided:first-child {
+  border-top: 0;
+}
+
+.who {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.name {
+  overflow-wrap: anywhere;
+}
+
+.small {
+  margin-top: 2px;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+.foot {
+  margin: 10px 24px 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The token, shown once */
+
+.secretBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.secretBlock + .secretBlock {
+  margin-top: var(--space-3);
+}
+
+.secret {
+  align-self: stretch;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
