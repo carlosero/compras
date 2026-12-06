@@ -100,6 +100,67 @@
   inset: -4px;
 }
 
+/* Suggestions under «Añadir…» */
+
+.suggest {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: 0;
+  z-index: 5;
+  max-height: min(60vh, 384px);
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+
+.suggest[hidden] {
+  display: none;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: var(--text-base);
+  cursor: pointer;
+}
+
+.option:hover,
+.option[aria-selected="true"] {
+  background: var(--surface-2);
+}
+
+.optionName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.optionSection,
+.onList {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+
+.optionSection {
+  color: var(--ink-3);
+}
+
+.onList {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* Sections and rows */
 
 .section {

@@ -375,6 +375,45 @@ describe('the list store', () => {
     ])
   })
 
+  it('adds a suggestion as it comes, without reading it again', async () => {
+    const { store, server } = setup()
+    server.state.products = [
+      {
+        name: 'Tortillas',
+        section: 'dairy',
+        timesAdded: 3,
+        lastAddedAt: '2026-12-01T10:00:00.000Z',
+      },
+      { name: '2 en 1', section: 'aisles', timesAdded: 1, lastAddedAt: '2026-12-01T10:00:00.000Z' },
+    ]
+    await store.getState().load()
+
+    const feedback = store.getState().add([
+      { name: '  tortillas ', quantity: ' 1   paquete ' },
+      // A name that looks like a quantity stays a name.
+      { name: '2 en 1', quantity: '' },
+      { name: '¡!', quantity: '3' },
+    ])
+    expect(feedback.map((f) => [f.name, f.section, f.outcome])).toEqual([
+      ['Tortillas', 'dairy', 'added'],
+      ['2 en 1', 'aisles', 'added'],
+    ])
+    expect(store.getState().items.map((i) => [i.name, i.quantity])).toEqual([
+      ['Tortillas', '1 paquete'],
+      ['2 en 1', ''],
+    ])
+    await settle()
+    expect(server.state.items.map((i) => [i.name, i.quantity, i.section])).toEqual([
+      ['Tortillas', '1 paquete', 'dairy'],
+      ['2 en 1', '', 'aisles'],
+    ])
+    // The last one added first.
+    expect(store.getState().products).toMatchObject([
+      { name: '2 en 1', timesAdded: 2 },
+      { name: 'Tortillas', timesAdded: 4 },
+    ])
+  })
+
   it('learns at once from what is added and from a change of section', async () => {
     const { store, server } = setup()
     await store.getState().load()

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'wouter'
 import type { Item, ItemPatch } from '../../shared/item'
 import { sectionLabel } from '../../shared/sections'
+import type { ParsedEntry } from '../../shared/text'
 import { AddForm } from '../list/AddForm'
 import { ItemRow, sectionColor } from '../list/ItemRow'
 import { ItemSheet, type SaveResult } from '../list/ItemSheet'
@@ -52,6 +53,7 @@ export function List() {
   const logout = useSession((state) => state.logout)
   const status = useList((state) => state.status)
   const items = useList((state) => state.items)
+  const products = useList((state) => state.products)
   const waiting = useList((state) => state.queue.length)
   const failures = useList((state) => state.failures)
   const view = useMemo(() => groupList(items), [items])
@@ -128,8 +130,8 @@ export function List() {
   }, [])
 
   const handleAdd = useCallback(
-    (text: string) => {
-      const feedback = useList.getState().add(text)
+    (input: string | ParsedEntry[]) => {
+      const feedback = useList.getState().add(input)
       if (feedback.length === 0) return
       flash(feedback.map((entry) => entry.id))
       const message = addMessage(feedback)
@@ -224,7 +226,7 @@ export function List() {
         ) : null}
       </div>
 
-      {ready ? <AddForm onAdd={handleAdd} /> : null}
+      {ready ? <AddForm onAdd={handleAdd} products={products} items={items} /> : null}
 
       <div ref={listRef}>
         {status === 'error' ? (

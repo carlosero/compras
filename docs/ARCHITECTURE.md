@@ -41,7 +41,7 @@ src/
   client/
     main.tsx, App.tsx, api.ts
     routes/        Login, Register, List, Settings, Connect
-    list/          ops.ts (los cambios como datos, puros), store.ts (la lista, lo aprendido, la cola y su envío), AddForm, ItemRow, ItemSheet
+    list/          ops.ts (los cambios como datos, puros), store.ts (la lista, lo aprendido, la cola y su envío), suggest.ts (las sugerencias, puras), AddForm (combobox), ItemRow, ItemSheet
     pwa/           registro del service worker, instalación y badge
     ui/            Button, Dialog (también hoja inferior), TextField, Menu, Toaster…
     styles/        tokens.css, global.css
@@ -278,6 +278,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`). Se envían en orden y de una en una: al volver la conexión (`online`), al volver a la app y cada 10 s, con espera creciente hasta 60 s. Un error de red reintenta; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta esa operación y avisa.
 - **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
 - **Sección al instante:** al añadir, el cliente calcula con `classify` y `products` la sección prevista (`guess`) y pinta el artículo ahí; no la envía, porque decide el servidor, y su respuesta pone la definitiva. Lo que la lista aprende (añadir, mover a mano) se aplica también en local con las mismas reglas, y `products` se vuelve a pedir cuando la lista cambió en otra parte.
+- **Sugerencias** (`list/suggest.ts`, puro): mientras se escribe en «Añadir…», hasta 8 nombres de `products` que empiezan como lo escrito al principio de cualquier palabra, sin acentos ni mayúsculas, ordenados por veces y luego por lo más reciente; ninguna si hay una coma o un salto de línea (son varios). Salen de lo que el cliente ya tiene, así que funcionan sin conexión. La elegida se añade tal cual (su nombre no se vuelve a leer) con la cantidad escrita delante: «2 agu» → Aguacates · 2. `AddForm` es un *combobox* de ARIA 1.2: el foco se queda en el campo, `aria-activedescendant` señala la opción elegida con las flechas y un toque o un clic no le quitan el foco.
 - **Actualización sola:** con la app visible, `GET /api/list` con `If-None-Match` cada 15 s y al volver a la app (`visibilitychange`).
 - **Badge:** si existe `navigator.setAppBadge`, el icono de la app instalada muestra cuántos artículos faltan.
 

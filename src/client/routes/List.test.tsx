@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 import type { Item } from '../../shared/item'
+import type { Product } from '../../shared/products'
 import { useList } from '../list/store'
 import { type Handler, mockApi } from '../test/fetch'
 import { fakeListServer } from '../test/listServer'
@@ -34,8 +35,9 @@ const offline: Handler = () => Promise.reject(new TypeError('Failed to fetch'))
 function setup(
   items: Item[] = [],
   routes: (server: ReturnType<typeof fakeListServer>) => Record<string, Handler> = () => ({}),
+  products: Product[] = [],
 ) {
-  const server = fakeListServer(items)
+  const server = fakeListServer(items, products)
   const api = mockApi({ ...server.routes, ...routes(server) })
   const location = memoryLocation({ path: '/', record: true })
   const user = userEvent.setup()
@@ -133,6 +135,39 @@ describe('the list screen', () => {
     expect(names(section('Dairy · 2'))).toEqual(['Leche', 'Tortillas'])
     await vi.waitFor(() =>
       expect(server.state.items.find((i) => i.name === 'Tortillas')?.section).toBe('dairy'),
+    )
+  })
+
+  it('suggests what the list has had, and adds the one chosen in its section', async () => {
+    const { server, user } = setup([], undefined, [
+      { name: 'Leche', section: 'dairy', timesAdded: 4, lastAddedAt: BOUGHT_AT },
+      { name: 'Lechuga', section: 'produce', timesAdded: 2, lastAddedAt: BOUGHT_AT },
+    ])
+    await screen.findByRole('heading', { name: 'Tu lista está vacía' })
+    const field = screen.getByRole('combobox', { name: 'Añadir a la lista' })
+    await user.type(field, 'le')
+    const suggestions = screen.getByRole('listbox', { name: 'Sugerencias' })
+    expect(
+      within(suggestions)
+        .getAllByRole('option')
+        .map((option) => option.getAttribute('aria-label')),
+    ).toEqual(['Leche, Dairy', 'Lechuga, Produce'])
+
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(names(section('Dairy · 1'))).toEqual(['Leche'])
+    expect(field).toHaveValue('')
+
+    // What is already there says so; a tap adds another one, with its quantity.
+    await user.type(field, '3 le')
+    expect(screen.getByRole('option', { name: 'Leche, en la lista' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Lechuga, Produce' }))
+    expect(names(section('Produce · 1'))).toEqual(['Lechuga, 3'])
+    expect(field).toHaveFocus()
+    await vi.waitFor(() =>
+      expect(server.state.items.map((i) => [i.name, i.quantity, i.section])).toEqual([
+        ['Leche', '', 'dairy'],
+        ['Lechuga', '3', 'produce'],
+      ]),
     )
   })
 

@@ -78,7 +78,7 @@ Mover un artículo de sección le enseña a la lista: la próxima vez irá direc
 └─────────────────────────────────────┘
 ```
 
-- **Añadir…** arriba, siempre a mano. Mientras escribes sugiere lo que ya añadiste antes (con su sección); Intro o un toque lo añade.
+- **Añadir…** arriba, siempre a mano. Mientras escribes sugiere lo que ya añadiste antes, con su sección («en la lista» si ya está pendiente). Con las flechas eliges una e Intro la añade (sin elegir ninguna, Intro añade lo escrito); en el teléfono, un toque. Esc las cierra. La cantidad escrita delante se conserva: «2 agu» → Aguacates · 2.
 - **Secciones** en orden, cada una con su color y cuántos artículos le quedan. Dentro de cada sección, por orden de llegada.
 - **Tocar una fila** la marca como comprada: se tacha y baja al grupo «Comprado», plegado al final. Tocar una comprada la devuelve a pendiente.
 - **⋯ en la fila** abre la ficha del artículo (hoja inferior en el teléfono, diálogo en el ordenador): nombre, cantidad, sección (cuatro botones) y «Borrar». Cambiar la sección enseña a la lista.

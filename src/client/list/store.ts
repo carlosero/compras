@@ -9,7 +9,7 @@ import {
 import { learnedSections, type Product } from '../../shared/products'
 import type { SectionId } from '../../shared/sections'
 import { classify } from '../../shared/sections/classify'
-import { cleanName, collapse, parseEntry } from '../../shared/text'
+import { cleanName, collapse, itemKey, type ParsedEntry, parseEntry } from '../../shared/text'
 import { ApiError, listApi } from '../api'
 import { showToast } from '../ui/toast'
 import {
@@ -52,8 +52,11 @@ export interface ListState {
   products: Product[]
 
   load(): Promise<void>
-  /** Adds what was typed in «Añadir…»; says what happened to each entry. */
-  add(text: string): AddFeedback[]
+  /**
+   * Adds what was typed in «Añadir…» (or entries already read, such as a
+   * suggestion); says what happened to each entry.
+   */
+  add(input: string | ParsedEntry[]): AddFeedback[]
   /** Marks as bought, or back to pending; returns the item as it is now. */
   toggle(id: string): Item | null
   update(id: string, patch: ItemPatch): 'ok' | 'name_taken' | 'not_found'
@@ -289,9 +292,18 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         }
       },
 
-      add(text) {
+      add(input) {
         const sections = sectionsLearned()
-        const entries = parseEntry(text).map((entry) => ({
+        const parsed =
+          typeof input === 'string'
+            ? parseEntry(input)
+            : input
+                .map((entry) => ({
+                  name: cleanName(entry.name),
+                  quantity: collapse(entry.quantity),
+                }))
+                .filter((entry) => itemKey(entry.name).length > 0)
+        const entries = parsed.map((entry) => ({
           id: newId(),
           ...entry,
           guess: classify(entry.name, sections),

@@ -155,6 +155,9 @@ function readQuantity(text: string): ParsedEntry {
   return { name: text, quantity: '' }
 }
 
+/** What separates entries: a line break, or a comma that is not a decimal one. */
+export const ENTRY_SEPARATOR = /\n|,(?!\d)|(?<!\d),/
+
 /**
  * Reads what is typed in «Añadir…»: several entries separated by commas or
  * line breaks, each with an optional quantity at the start («2 aguacates»,
@@ -163,7 +166,7 @@ function readQuantity(text: string): ParsedEntry {
  */
 export function parseEntry(text: string): ParsedEntry[] {
   return text
-    .split(/\n|,(?!\d)|(?<!\d),/)
+    .split(ENTRY_SEPARATOR)
     .map(collapse)
     .filter(Boolean)
     .map((entry) => {
