@@ -29,6 +29,7 @@ npm test           # Vitest
 npm run e2e        # Playwright contra el build de producción local
 npm run build      # compila cliente y servidor en dist/
 npm start          # sirve dist/ en :3000
+npm run icons      # rehace los iconos PNG de la app desde public/favicon.svg
 ```
 
 Para ver la app en el navegador interno: `preview_start` con la configuración `compras-dev` de `.claude/launch.json`. El Postgres de desarrollo se levanta con `docker compose up -d --wait db` (puerto 5434). La cuenta de desarrollo está en `.env.example` (cópialo a `.env`) y se crea sola al arrancar.

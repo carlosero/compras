@@ -50,6 +50,28 @@
   background: var(--aisles);
 }
 
+.noticeNew {
+  background: var(--accent);
+}
+
+.noticeAction {
+  /* A whole tap target, without making the notice taller. */
+  margin: -12px -6px -12px auto;
+  min-height: var(--tap);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.noticeAction:hover {
+  background: var(--surface);
+}
+
 /* «Añadir…» */
 
 .add {

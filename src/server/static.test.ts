@@ -10,6 +10,8 @@ mkdirSync(join(clientDir, 'assets'))
 writeFileSync(join(clientDir, 'index.html'), '<!doctype html><title>Compras</title>')
 writeFileSync(join(clientDir, 'assets', 'app-1234.js'), 'console.log(1)')
 writeFileSync(join(clientDir, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+writeFileSync(join(clientDir, 'manifest.webmanifest'), '{"name":"Compras"}')
+writeFileSync(join(clientDir, 'sw.js'), 'self.addEventListener("fetch", () => {})')
 afterAll(() => rmSync(clientDir, { recursive: true, force: true }))
 
 const { app } = await makeTestApp({ production: true, clientDir })
@@ -36,6 +38,17 @@ describe('the built client', () => {
     const res = await app.request('/favicon.svg')
     expect(res.status).toBe(200)
     expect(res.headers.get('cache-control')).toBe('no-cache')
+  })
+
+  it('serves what makes it installable: the manifest and the service worker', async () => {
+    const manifest = await app.request('/manifest.webmanifest')
+    expect(manifest.status).toBe(200)
+    expect(manifest.headers.get('content-type')).toContain('application/manifest+json')
+    // A new version is noticed because the service worker is never kept stale.
+    const worker = await app.request('/sw.js')
+    expect(worker.status).toBe(200)
+    expect(worker.headers.get('content-type')).toContain('javascript')
+    expect(worker.headers.get('cache-control')).toBe('no-cache')
   })
 
   it('answers 404 for missing files instead of the page', async () => {

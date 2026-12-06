@@ -16,7 +16,8 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "e2e": "playwright test",
-    "check": "npm run typecheck && npm run lint && npm run test"
+    "check": "npm run typecheck && npm run lint && npm run test",
+    "icons": "tsx scripts/icons.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
@@ -47,6 +48,7 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
+    "vite-plugin-pwa": "^2.0.0",
     "vitest": "^5.1.2",
     "wouter": "^3.13.0",
     "zustand": "^5.1.0"

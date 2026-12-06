@@ -1,10 +1,51 @@
 import { Link } from 'wouter'
+import { install } from '../pwa/install'
+import { usePwa } from '../pwa/state'
 import { useSession } from '../session'
+import { Button } from '../ui/Button'
 import { BackIcon } from '../ui/icons'
 import { useDocumentTitle } from '../useDocumentTitle'
 import styles from './Settings.module.css'
 
-/** «Ajustes»: the account for now; installing and connecting Claude come later. */
+/** «Instalar la app»: the browser's own dialog when it offers one; if not, the steps. */
+function InstallApp() {
+  const offered = usePwa((state) => state.installOffer !== null)
+  const installed = usePwa((state) => state.installed)
+  if (installed) {
+    return (
+      <div className={styles.line}>
+        <span className={styles.text}>Ya la tienes instalada.</span>
+      </div>
+    )
+  }
+  return (
+    <>
+      <div className={`${styles.line} ${styles.column}`}>
+        <span className={styles.text}>
+          Tenla en el teléfono y en el ordenador como una app más. Abre también sin conexión.
+        </span>
+        {offered ? (
+          <Button variant="primary" size="sm" onClick={() => void install()}>
+            Instalar
+          </Button>
+        ) : null}
+      </div>
+      {offered ? null : (
+        <ol className={styles.steps} aria-label="Cómo instalarla">
+          <li>
+            En Chrome: menú <b>⋮</b> → <b>Enviar, guardar y compartir</b> →{' '}
+            <b>Instalar página como app</b>.
+          </li>
+          <li>
+            En iPhone: <b>Compartir</b> → <b>Añadir a pantalla de inicio</b>.
+          </li>
+        </ol>
+      )}
+    </>
+  )
+}
+
+/** «Ajustes»: the account and installing the app; connecting Claude comes later. */
 export function Settings() {
   useDocumentTitle('Ajustes')
   const email = useSession((state) => state.user?.email)
@@ -30,6 +71,15 @@ export function Settings() {
               Salir
             </button>
           </div>
+        </div>
+      </section>
+
+      <section className={styles.group} aria-labelledby="ajustes-instalar">
+        <h2 id="ajustes-instalar" className={styles.groupTitle}>
+          Instalar la app
+        </h2>
+        <div className={styles.card}>
+          <InstallApp />
         </div>
       </section>
     </main>

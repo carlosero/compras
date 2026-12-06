@@ -74,5 +74,6 @@ Las pruebas (`npm run check`) no necesitan Docker: usan PGlite, un Postgres en W
 | `npm run build` | compila cliente y servidor en `dist/` |
 | `npm start` | sirve `dist/` en http://localhost:3000 |
 | `npm run format` | formatea con Biome |
+| `npm run icons` | rehace los iconos de la app a partir de `public/favicon.svg` |
 
 Con Claude Code, di «trabaja» para avanzar issue por issue y «despliega» para publicar `main`.

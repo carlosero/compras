@@ -6,6 +6,7 @@ import { memoryLocation } from 'wouter/memory-location'
 import type { Item } from '../../shared/item'
 import type { Product } from '../../shared/products'
 import { useList } from '../list/store'
+import { usePwa } from '../pwa/state'
 import { type Handler, mockApi } from '../test/fetch'
 import { fakeListServer } from '../test/listServer'
 import { Toaster } from '../ui/Toaster'
@@ -63,8 +64,11 @@ beforeEach(() => {
   dismissToast()
 })
 
+const pwa = usePwa.getState()
+
 afterEach(() => {
   useList.getState().reset()
+  usePwa.setState(pwa, true)
   vi.unstubAllGlobals()
 })
 
@@ -169,6 +173,19 @@ describe('the list screen', () => {
         ['Lechuga', '3', 'produce'],
       ]),
     )
+  })
+
+  it('offers the new version, and puts it in when asked', async () => {
+    const applyUpdate = vi.fn(async () => {})
+    const { user } = setup([item('a', 'Leche')])
+    await screen.findByText('1 por comprar')
+    expect(screen.queryByText('Nueva versión')).not.toBeInTheDocument()
+
+    usePwa.setState({ updateReady: true, applyUpdate })
+    const notice = await screen.findByText('Nueva versión')
+    expect(notice.closest('[role="status"]')).not.toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Actualizar' }))
+    expect(applyUpdate).toHaveBeenCalledOnce()
   })
 
   it('tells when something was already there', async () => {

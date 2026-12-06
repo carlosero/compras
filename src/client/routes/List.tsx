@@ -9,6 +9,7 @@ import { ItemSheet, type SaveResult } from '../list/ItemSheet'
 import styles from '../list/List.module.css'
 import { type AddFeedback, groupList } from '../list/ops'
 import { useList } from '../list/store'
+import { usePwa } from '../pwa/state'
 import { useSession } from '../session'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
@@ -56,6 +57,7 @@ export function List() {
   const products = useList((state) => state.products)
   const waiting = useList((state) => state.queue.length)
   const failures = useList((state) => state.failures)
+  const updateReady = usePwa((state) => state.updateReady)
   const view = useMemo(() => groupList(items), [items])
 
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -222,6 +224,19 @@ export function List() {
           <p className={styles.notice}>
             <span className={styles.noticeDot} aria-hidden="true" />
             {notice}
+          </p>
+        ) : null}
+        {updateReady ? (
+          <p className={styles.notice}>
+            <span className={`${styles.noticeDot} ${styles.noticeNew}`} aria-hidden="true" />
+            Nueva versión
+            <button
+              type="button"
+              className={styles.noticeAction}
+              onClick={() => void usePwa.getState().applyUpdate()}
+            >
+              Actualizar
+            </button>
           </p>
         ) : null}
       </div>

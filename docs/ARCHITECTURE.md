@@ -42,7 +42,8 @@ src/
     main.tsx, App.tsx, api.ts
     routes/        Login, Register, List, Settings, Connect
     list/          ops.ts (los cambios como datos, puros), store.ts (la lista, lo aprendido, la cola y su envío), suggest.ts (las sugerencias, puras), AddForm (combobox), ItemRow, ItemSheet
-    pwa/           registro del service worker, instalación y badge
+    pwa/           state.ts (lo que saben las pantallas), register.ts (service worker y versión nueva), install.ts, badge.ts
+scripts/           icons.ts: los iconos PNG a partir de public/favicon.svg
     ui/            Button, Dialog (también hoja inferior), TextField, Menu, Toaster…
     styles/        tokens.css, global.css
 tests/e2e/         Playwright
@@ -271,16 +272,17 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## PWA y sin conexión
 
-- **Manifiesto** (vite-plugin-pwa): `name` y `short_name` «Compras», `id` y `start_url` «/», `scope` «/», `display: standalone`, colores del tema, iconos PNG de 192, 512 y 512 *maskable* hechos a partir de `public/favicon.svg`, y `apple-touch-icon` de 180 con las metas de iOS.
-- **Service worker** (`generateSW`): precache del build y *fallback* de navegación a `index.html`, salvo `/api`, `/mcp`, `/oauth` y `/.well-known`. La API nunca se cachea en el service worker: los datos sin conexión los guarda la app.
-- **Actualizaciones:** cuando hay un service worker nuevo aparece «Nueva versión · Actualizar»; la app no se recarga sola.
+- **Manifiesto** (vite-plugin-pwa): `name` y `short_name` «Compras», `id` y `start_url` «/», `scope` «/», `display: standalone`, colores del tema, iconos PNG de 192, 512 y 512 *maskable* hechos a partir de `public/favicon.svg`, y `apple-touch-icon` de 180 con las metas de iOS. Los PNG están en `public/` y se rehacen con `npm run icons`, que dibuja el SVG con el Chromium de Playwright (sin librerías de imágenes nativas): el *maskable* y el de iOS van a sangre, con el dibujo dentro del círculo seguro.
+- **Service worker** (`generateSW`): precache del build (HTML, JS, CSS, iconos, manifiesto y solo los subconjuntos latinos de la fuente) y *fallback* de navegación a `index.html`, salvo `/api`, `/mcp`, `/oauth` y `/.well-known`. La API nunca se cachea en el service worker: los datos sin conexión los guarda la app. El servidor sirve `sw.js` y el manifiesto con `no-cache`, para que una versión nueva se note.
+- **Actualizaciones:** registro en modo *prompt* (`pwa/register.ts`); la app abierta pregunta si hay versión nueva cada hora y al volver a ella. Cuando la hay aparece «Nueva versión · Actualizar» bajo la cabecera de la lista; la app no se recarga sola.
+- **Instalar:** en Ajustes, «Instalar» abre el diálogo del navegador cuando lo ofrece (`beforeinstallprompt`, Chrome y Edge); si no, los pasos para Chrome y para iPhone. Dentro de la app instalada (`display-mode: standalone`) dice que ya está instalada. El navegador conserva también su propia forma de ofrecerla.
 - **Lista local:** la última `ListSnapshot` y `products`, por cuenta, en `localStorage` (`compras:v1:<userId>:…`). Al abrir se pinta eso al instante y luego se pide la lista.
 - **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`). Se envían en orden y de una en una: al volver la conexión (`online`), al volver a la app y cada 10 s, con espera creciente hasta 60 s. Un error de red reintenta; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta esa operación y avisa.
 - **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
 - **Sección al instante:** al añadir, el cliente calcula con `classify` y `products` la sección prevista (`guess`) y pinta el artículo ahí; no la envía, porque decide el servidor, y su respuesta pone la definitiva. Lo que la lista aprende (añadir, mover a mano) se aplica también en local con las mismas reglas, y `products` se vuelve a pedir cuando la lista cambió en otra parte.
 - **Sugerencias** (`list/suggest.ts`, puro): mientras se escribe en «Añadir…», hasta 8 nombres de `products` que empiezan como lo escrito al principio de cualquier palabra, sin acentos ni mayúsculas, ordenados por veces y luego por lo más reciente; ninguna si hay una coma o un salto de línea (son varios). Salen de lo que el cliente ya tiene, así que funcionan sin conexión. La elegida se añade tal cual (su nombre no se vuelve a leer) con la cantidad escrita delante: «2 agu» → Aguacates · 2. `AddForm` es un *combobox* de ARIA 1.2: el foco se queda en el campo, `aria-activedescendant` señala la opción elegida con las flechas y un toque o un clic no le quitan el foco.
 - **Actualización sola:** con la app visible, `GET /api/list` con `If-None-Match` cada 15 s y al volver a la app (`visibilitychange`).
-- **Badge:** si existe `navigator.setAppBadge`, el icono de la app instalada muestra cuántos artículos faltan.
+- **Badge:** si existe `navigator.setAppBadge`, el icono de la app instalada muestra cuántos artículos faltan, cuando la lista está cargada; al salir de la cuenta se borra.
 
 ## Seguridad
 
@@ -321,5 +323,5 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos, revisión, «Deshacer», sección prevista y lo aprendido; búsqueda de sugerencias).
 - **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP con un cliente del SDK y el flujo OAuth completo.
 - **Componentes** (Testing Library + jsdom): piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo) y la pantalla de la lista contra un servidor en memoria (`src/client/test/listServer.ts`).
-- **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`), service worker, MCP, OAuth y axe.
+- **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`), service worker, MCP, OAuth y axe. Que Chrome pueda instalarla se comprueba con DevTools (`Page.getInstallabilityErrors`) en un perfil propio y con el Chromium completo: en los contextos de siempre de Playwright Chrome no lo evalúa.
 - `npm run check` = tipos + lint + pruebas. Tiene que pasar antes de cada commit; la CI de GitHub ejecuta lo mismo en cada push a `main`.
