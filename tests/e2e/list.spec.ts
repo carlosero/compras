@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { login } from './helpers'
+import { login, serverList } from './helpers'
 
 test('la lista: añadir varios a sus secciones, marcar, editar, borrar y deshacer, quitar comprados y vaciar', async ({
   page,
@@ -37,6 +37,7 @@ test('la lista: añadir varios a sus secciones, marcar, editar, borrar y deshace
   await expect(page.getByRole('heading', { name: /Pasillos/ })).toHaveCount(0)
 
   // It is all on the server.
+  await expect.poll(() => serverList(page)).toContain('Tortillas, 1 paquete · dairy')
   await page.reload()
   await expect(page.getByRole('checkbox', { name: 'Tortillas, 1 paquete' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Comprado · 1' })).toBeVisible()
@@ -60,6 +61,7 @@ test('la lista: añadir varios a sus secciones, marcar, editar, borrar y deshace
   await add.fill('tortillas')
   await add.press('Enter')
   await expect(page.getByRole('heading', { name: 'Dairy · 1' })).toBeVisible()
+  await expect.poll(() => serverList(page)).toContain('Tortillas · dairy')
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Dairy · 1' })).toBeVisible()
   await expect(page.getByRole('checkbox', { name: 'Tortillas' })).toBeVisible()

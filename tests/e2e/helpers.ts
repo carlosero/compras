@@ -28,6 +28,22 @@ export async function expectSignedIn(page: Page, email: string): Promise<void> {
   expect(session.user.email).toBe(email)
 }
 
+/**
+ * The list as the server has it, written like its rows («Tortillas, 1 paquete»)
+ * with the section. The screen shows each change at once and sends it after,
+ * so a test waits for the server before reloading.
+ */
+export async function serverList(page: Page): Promise<string[]> {
+  const res = await page.request.get('/api/list')
+  if (!res.ok()) return [`HTTP ${res.status()}`]
+  const { items } = (await res.json()) as {
+    items: { name: string; quantity: string; section: string }[]
+  }
+  return items.map(
+    (item) => `${item.name}${item.quantity ? `, ${item.quantity}` : ''} · ${item.section}`,
+  )
+}
+
 /** «Salir», from the menu of the list. */
 export async function logout(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Menú' }).click()
