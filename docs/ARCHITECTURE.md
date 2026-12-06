@@ -39,13 +39,13 @@ src/
     mcp/           server.ts (herramientas), credentials.ts (token personal u OAuth), rateLimit.ts
     oauth/         metadata.ts, clients.ts, authorize.ts, grants.ts, tokens.ts
   client/
-    main.tsx, App.tsx, api.ts
+    main.tsx, App.tsx, api.ts, session.ts, storage.ts (lo que guarda el dispositivo)
     routes/        Login, Register, List, Settings, Connect
-    list/          ops.ts (los cambios como datos, puros), store.ts (la lista, lo aprendido, la cola y su envío), suggest.ts (las sugerencias, puras), AddForm (combobox), ItemRow, ItemSheet
+    list/          ops.ts (los cambios como datos, puros), store.ts (la lista, lo aprendido, la cola y su envío), outbox.ts (la copia y la cola guardadas, por cuenta), sync.ts (conexión, vuelta a la app y refresco), suggest.ts (las sugerencias, puras), AddForm (combobox), ItemRow, ItemSheet
     pwa/           state.ts (lo que saben las pantallas), register.ts (service worker y versión nueva), install.ts, badge.ts
-scripts/           icons.ts: los iconos PNG a partir de public/favicon.svg
     ui/            Button, Dialog (también hoja inferior), TextField, Menu, Toaster…
     styles/        tokens.css, global.css
+scripts/           icons.ts: los iconos PNG a partir de public/favicon.svg
 tests/e2e/         Playwright
 docs/              SPEC.md, ARCHITECTURE.md, boceto.html
 public/            favicon.svg e iconos de la app
@@ -207,7 +207,7 @@ Todo bajo `/api`, en JSON y con `Cache-Control: no-store`. Un cuerpo que no pasa
 | Método | Ruta | Sesión | Qué hace |
 |---|---|---|---|
 | GET | `/api/health` | no | `{ ok, version }`; 503 con `ok: false` si la base no responde en 3 s |
-| GET | `/api/auth/session` | no | `{ authenticated, user: { email } \| null, signupOpen }` |
+| GET | `/api/auth/session` | no | `{ authenticated, user: { id, email } \| null, signupOpen }` (con el `id`, el dispositivo guarda la copia de esa cuenta) |
 | POST | `/api/auth/register` | no | `{ email, password }` → 201 con sesión y cookie (crea también su lista); 400 con `details`, 409 `email_taken`, 403 `signup_closed`, 429 |
 | POST | `/api/auth/login` | no | `{ email, password }` → sesión y cookie; 401 `wrong_credentials` (igual para un correo sin cuenta), 429 |
 | POST | `/api/auth/logout` | no | borra la sesión de la base y la cookie → 204 |
@@ -276,12 +276,15 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Service worker** (`generateSW`): precache del build (HTML, JS, CSS, iconos, manifiesto y solo los subconjuntos latinos de la fuente) y *fallback* de navegación a `index.html`, salvo `/api`, `/mcp`, `/oauth` y `/.well-known`. La API nunca se cachea en el service worker: los datos sin conexión los guarda la app. El servidor sirve `sw.js` y el manifiesto con `no-cache`, para que una versión nueva se note.
 - **Actualizaciones:** registro en modo *prompt* (`pwa/register.ts`); la app abierta pregunta si hay versión nueva cada hora y al volver a ella. Cuando la hay aparece «Nueva versión · Actualizar» bajo la cabecera de la lista; la app no se recarga sola.
 - **Instalar:** en Ajustes, «Instalar» abre el diálogo del navegador cuando lo ofrece (`beforeinstallprompt`, Chrome y Edge); si no, los pasos para Chrome y para iPhone. Dentro de la app instalada (`display-mode: standalone`) dice que ya está instalada. El navegador conserva también su propia forma de ofrecerla.
-- **Lista local:** la última `ListSnapshot` y `products`, por cuenta, en `localStorage` (`compras:v1:<userId>:…`). Al abrir se pinta eso al instante y luego se pide la lista.
-- **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`). Se envían en orden y de una en una: al volver la conexión (`online`), al volver a la app y cada 10 s, con espera creciente hasta 60 s. Un error de red reintenta; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta esa operación y avisa.
-- **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
+- **Lista local** (`list/outbox.ts`, sobre `storage.ts`): la última `ListSnapshot` con `products` (`compras:v1:<userId>:list`) y la cola (`compras:v1:<userId>:outbox`), en `localStorage`, guardadas después de cada cambio. Al leerlas se validan con Zod; lo que no encaja se deja de lado, como si no hubiera copia. Si el navegador no deja guardar, la app funciona igual, sin copia.
+- **Abrir sin conexión:** se recuerda la última cuenta que entró en el dispositivo (`compras:v1:account`: id y correo; la sesión sigue siendo solo la cookie `HttpOnly`). Con ella, la app abre al instante con esa cuenta y su copia, y el servidor confirma la sesión mientras tanto: si terminó, la página se queda y pide entrar de nuevo (como cuando caduca usándola), sin perder lo pendiente. Sin cuenta recordada y sin red, «Sin conexión» con «Reintentar». «Salir» borra del dispositivo la copia, la cola y la cuenta, aunque no haya red. Al entrar otra cuenta se borra lo de la anterior.
+- **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`), así que repetir una es inofensivo. Se envían en orden y de una en una, en cuanto se hacen; mientras se carga la lista no sale ninguna, para que una copia anterior no deshaga un cambio. Si no se puede, se reintenta al volver la conexión (`online`), al volver a la app, con cada cambio nuevo y en cada refresco con la app a la vista; si no, tras 1, 2, 5, 10, 20 y 40 s, y luego cada minuto. Una petición sin respuesta en 20 s cuenta como sin conexión.
+- **Errores al enviar:** sin red o con el servidor caído un momento (502, 503, 504 y los 52x de Cloudflare) el cambio espera sin límite y el aviso dice «Sin conexión»; un 408 o 429 espera igual; un 500 se reintenta y a la tercera se descarta con un aviso; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta ese cambio y dice por qué (un 404, en silencio: ya no existe).
+- **Avisos** bajo la cabecera: «Sin conexión» (el navegador perdió la conexión o el servidor no responde), «Sin conexión · N cambios por enviar» y «Enviando…» mientras sale lo que esperaba.
+- **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Al abrir, primero la copia guardada con su cola; si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
 - **Sección al instante:** al añadir, el cliente calcula con `classify` y `products` la sección prevista (`guess`) y pinta el artículo ahí; no la envía, porque decide el servidor, y su respuesta pone la definitiva. Lo que la lista aprende (añadir, mover a mano) se aplica también en local con las mismas reglas, y `products` se vuelve a pedir cuando la lista cambió en otra parte.
 - **Sugerencias** (`list/suggest.ts`, puro): mientras se escribe en «Añadir…», hasta 8 nombres de `products` que empiezan como lo escrito al principio de cualquier palabra, sin acentos ni mayúsculas, ordenados por veces y luego por lo más reciente; ninguna si hay una coma o un salto de línea (son varios). Salen de lo que el cliente ya tiene, así que funcionan sin conexión. La elegida se añade tal cual (su nombre no se vuelve a leer) con la cantidad escrita delante: «2 agu» → Aguacates · 2. `AddForm` es un *combobox* de ARIA 1.2: el foco se queda en el campo, `aria-activedescendant` señala la opción elegida con las flechas y un toque o un clic no le quitan el foco.
-- **Actualización sola:** con la app visible, `GET /api/list` con `If-None-Match` cada 15 s y al volver a la app (`visibilitychange`).
+- **Actualización sola** (`list/sync.ts`): con la app visible, `GET /api/list` con `If-None-Match` cada 15 s y al volver a la app (`visibilitychange`); si hay cambios esperando, primero se envían.
 - **Badge:** si existe `navigator.setAppBadge`, el icono de la app instalada muestra cuántos artículos faltan, cuando la lista está cargada; al salir de la cuenta se borra.
 
 ## Seguridad
@@ -320,8 +323,8 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## Pruebas
 
-- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos, revisión, «Deshacer», sección prevista y lo aprendido; búsqueda de sugerencias).
+- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos y esperas, descartes, 401, revisión y fusión con una nueva, «Deshacer», sección prevista y lo aprendido; la copia y la cola guardadas al cerrar y abrir; la sesión con la cuenta recordada; búsqueda de sugerencias).
 - **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP con un cliente del SDK y el flujo OAuth completo.
 - **Componentes** (Testing Library + jsdom): piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo) y la pantalla de la lista contra un servidor en memoria (`src/client/test/listServer.ts`).
-- **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`), service worker, MCP, OAuth y axe. Que Chrome pueda instalarla se comprueba con DevTools (`Page.getInstallabilityErrors`) en un perfil propio y con el Chromium completo: en los contextos de siempre de Playwright Chrome no lo evalúa.
+- **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`: los cambios esperan aunque se recargue y se envían al volver; mientras tanto no se mira el servidor, porque con el service worker al mando Chromium puede dejar salir una petición que da por fallida), lo que cambia fuera apareciendo solo, service worker, MCP, OAuth y axe. Que Chrome pueda instalarla se comprueba con DevTools (`Page.getInstallabilityErrors`) en un perfil propio y con el Chromium completo: en los contextos de siempre de Playwright Chrome no lo evalúa.
 - `npm run check` = tipos + lint + pruebas. Tiene que pasar antes de cada commit; la CI de GitHub ejecuta lo mismo en cada push a `main`.

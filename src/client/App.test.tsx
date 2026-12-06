@@ -7,13 +7,19 @@ import type { SessionInfo } from '../shared/api'
 import { App } from './App'
 import { useList } from './list/store'
 import { safeReturnPath, useSession } from './session'
+import { accountKey, rememberAccount, writeJson } from './storage'
 import { type Handler, jsonResponse, mockApi } from './test/fetch'
 import { fakeListServer } from './test/listServer'
 import { dismissToast } from './ui/toast'
 
 const EMAIL = 'ana@example.com'
 const anonymous: SessionInfo = { authenticated: false, user: null, signupOpen: true }
-const loggedIn: SessionInfo = { authenticated: true, user: { email: EMAIL }, signupOpen: true }
+const ACCOUNT = 'cuenta-de-ana'
+const loggedIn: SessionInfo = {
+  authenticated: true,
+  user: { id: ACCOUNT, email: EMAIL },
+  signupOpen: true,
+}
 const unauthorized = () =>
   jsonResponse({ error: 'Necesitas entrar de nuevo.', code: 'unauthorized' }, 401)
 
@@ -311,5 +317,87 @@ describe('expired session', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Tu sesión terminó' })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Entrar con otra cuenta' }))
     expect(await screen.findByLabelText('Correo')).toHaveValue('')
+  })
+})
+
+describe('in the store without a network', () => {
+  const T0 = '2026-12-05T12:00:00.000Z'
+  const noNetwork: Handler = () => Promise.reject(new TypeError('Failed to fetch'))
+
+  /** What this device kept from the last visit: the account, its list and a change waiting. */
+  function keptOnDevice() {
+    rememberAccount({ id: ACCOUNT, email: EMAIL })
+    const leche = {
+      id: 'leche',
+      name: 'Leche',
+      quantity: '',
+      section: 'dairy',
+      boughtAt: null,
+      createdAt: T0,
+      updatedAt: T0,
+    }
+    writeJson(localStorage, accountKey(ACCOUNT, 'list'), {
+      base: { revision: 1, items: [leche] },
+      products: [],
+    })
+    writeJson(localStorage, accountKey(ACCOUNT, 'outbox'), [
+      {
+        seq: 1,
+        op: { kind: 'add', at: T0, entries: [{ id: 'pan', name: 'Pan', guess: 'aisles' }] },
+      },
+    ])
+  }
+
+  it('opens with the account and the list kept on this device, and says so', async () => {
+    keptOnDevice()
+    mockApi({
+      'GET /api/auth/session': noNetwork,
+      'GET /api/list': noNetwork,
+      'GET /api/products': noNetwork,
+      'POST /api/items': noNetwork,
+    })
+    renderAt('/')
+    expect(await screen.findByRole('checkbox', { name: 'Leche' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Pan' })).toBeInTheDocument()
+    expect(await screen.findByText('Sin conexión · 1 cambio por enviar')).toBeInTheDocument()
+  })
+
+  it('asks to log in again over that list when the session ended, then sends what waited', async () => {
+    keptOnDevice()
+    const server = fakeListServer()
+    let ended = true
+    mockApi({
+      'GET /api/auth/session': () => jsonResponse(anonymous),
+      'POST /api/auth/login': () => {
+        ended = false
+        return jsonResponse(loggedIn)
+      },
+      ...server.routes,
+      'GET /api/list': (init, url) =>
+        ended ? unauthorized() : (server.routes['GET /api/list'] as Handler)(init, url),
+      'POST /api/items': (init, url) =>
+        ended ? unauthorized() : (server.routes['POST /api/items'] as Handler)(init, url),
+    })
+    renderAt('/')
+    const dialog = await screen.findByRole('dialog', { name: 'Tu sesión terminó' })
+    expect(screen.getByRole('checkbox', { name: 'Pan', hidden: true })).toBeInTheDocument()
+    expect(within(dialog).getByText(EMAIL)).toBeInTheDocument()
+    await userEvent.type(within(dialog).getByLabelText('Contraseña'), 'mi-clave-larga{Enter}')
+    await vi.waitFor(() => expect(server.state.items.map((i) => i.name)).toEqual(['Pan']))
+  })
+
+  it('logging out leaves nothing of the account on this device', async () => {
+    keptOnDevice()
+    mockApi({
+      'GET /api/auth/session': () => jsonResponse(loggedIn),
+      'POST /api/auth/logout': () => new Response(null, { status: 204 }),
+      ...fakeListServer().routes,
+    })
+    renderAt('/')
+    await findList()
+    await userEvent.click(screen.getByRole('button', { name: 'Menú' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Salir' }))
+    expect(await screen.findByLabelText('Correo')).toBeInTheDocument()
+    expect(Object.keys(localStorage)).toEqual([])
   })
 })

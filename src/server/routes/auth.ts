@@ -121,7 +121,7 @@ export function authRoutes(deps: AuthDeps): Hono<AppEnv> {
     setSessionCookie(c, deps, token, deps.now() + SESSION_TTL_MS)
     const info: SessionInfo = {
       authenticated: true,
-      user: { email: user.email },
+      user: { id: user.id, email: user.email },
       signupOpen: deps.signupOpen,
     }
     return info
@@ -131,7 +131,7 @@ export function authRoutes(deps: AuthDeps): Hono<AppEnv> {
     const user = c.get('user')
     return c.json<SessionInfo>({
       authenticated: user !== null,
-      user: user ? { email: user.email } : null,
+      user: user ? { id: user.id, email: user.email } : null,
       signupOpen: deps.signupOpen,
     })
   })

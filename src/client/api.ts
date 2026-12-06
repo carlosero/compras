@@ -48,6 +48,13 @@ export interface RequestOptions {
   headers?: Record<string, string>
 }
 
+/**
+ * An answer that takes longer than this is taken as lost, as with no
+ * connection: with bad signal a request can hang for minutes, and the
+ * changes of the list wait behind it. They are tried again later.
+ */
+export const REQUEST_TIMEOUT_MS = 20_000
+
 /** The raw answer, for callers that need the status or headers (ETag, 304). */
 export async function send(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
@@ -55,6 +62,12 @@ export async function send(
   body?: unknown,
   options: RequestOptions = {},
 ): Promise<Response> {
+  const { signal } = options
+  const controller = new AbortController()
+  const stop = () => controller.abort(signal?.reason)
+  if (signal?.aborted) stop()
+  signal?.addEventListener('abort', stop)
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
   try {
     return await fetch(`/api${path}`, {
       method,
@@ -66,11 +79,14 @@ export async function send(
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
-      signal: options.signal,
+      signal: controller.signal,
     })
   } catch (error) {
-    if (options.signal?.aborted) throw error
+    if (signal?.aborted) throw error
     throw new ApiError(0, null, 'No hay conexión con el servidor.')
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
   }
 }
 

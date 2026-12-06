@@ -31,7 +31,10 @@ function offer(outcome: 'accepted' | 'dismissed') {
 }
 
 beforeEach(() => {
-  useSession.setState({ status: 'authenticated', user: { email: 'ana@example.com' } })
+  useSession.setState({
+    status: 'authenticated',
+    user: { id: 'cuenta-de-ana', email: 'ana@example.com' },
+  })
 })
 
 afterEach(() => {

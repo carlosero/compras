@@ -12,6 +12,8 @@ import {
 } from '../test-helpers'
 import type { AppEnv } from './auth'
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
 const credentials = (email: string, password: string, headers: Record<string, string> = {}) =>
   jsonInit('POST', { email, password }, headers)
 
@@ -31,7 +33,7 @@ describe('GET /api/auth/session', () => {
     const res = await app.request('/api/auth/session', { headers: { cookie } })
     expect(await res.json()).toEqual({
       authenticated: true,
-      user: { email: TEST_EMAIL },
+      user: { id: expect.stringMatching(UUID), email: TEST_EMAIL },
       signupOpen: true,
     })
   })
@@ -53,7 +55,7 @@ describe('POST /api/auth/register', () => {
     expect(res.status).toBe(201)
     expect(await res.json()).toEqual({
       authenticated: true,
-      user: { email: 'ana@example.com' },
+      user: { id: expect.stringMatching(UUID), email: 'ana@example.com' },
       signupOpen: true,
     })
     const cookie = res.headers.get('set-cookie') ?? ''
@@ -174,7 +176,10 @@ describe('POST /api/auth/login', () => {
     await register()
     const res = await app.request('/api/auth/login', credentials(' ANA@example.com', TEST_PASSWORD))
     expect(res.status).toBe(200)
-    expect(await res.json()).toMatchObject({ authenticated: true, user: { email: TEST_EMAIL } })
+    expect(await res.json()).toMatchObject({
+      authenticated: true,
+      user: { id: expect.stringMatching(UUID), email: TEST_EMAIL },
+    })
     expect(sessionCookie(res)).toMatch(/^compras_session=/)
     const [user] = await sql.query<{ last_login_at: Date | null }>(
       'SELECT last_login_at FROM users',

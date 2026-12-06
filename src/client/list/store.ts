@@ -11,6 +11,7 @@ import type { SectionId } from '../../shared/sections'
 import { classify } from '../../shared/sections/classify'
 import { cleanName, collapse, itemKey, type ParsedEntry, parseEntry } from '../../shared/text'
 import { ApiError, listApi } from '../api'
+import { deviceStorage, type KeyValueStorage } from '../storage'
 import { showToast } from '../ui/toast'
 import {
   type AddFeedback,
@@ -27,16 +28,14 @@ import {
   rememberAdded,
   rememberCorrection,
 } from './ops'
+import { type Queued, readSaved, saveList, saveQueue } from './outbox'
 
 export type ListStatus = 'idle' | 'loading' | 'ready' | 'error'
 
-interface Queued {
-  seq: number
-  op: ListOp
-}
-
 export interface ListState {
   status: ListStatus
+  /** Whose list it is (the account's id), to keep it on this device; null: not kept. */
+  account: string | null
   /** The last copy of the list known from the server. */
   base: ListSnapshot
   /** Changes made here and not yet confirmed, in order. */
@@ -45,12 +44,21 @@ export interface ListState {
   items: Item[]
   /** Failed attempts in a row to reach the server; the changes wait meanwhile. */
   failures: number
+  /** The server could not be reached the last time (or the browser lost the connection). */
+  offline: boolean
+  /** The changes waiting were held back (no connection, or from a previous visit). */
+  backlog: boolean
   /**
    * What the list learned of the names it has had (from the server, and from
    * the changes made here): the section to show at once when adding.
    */
   products: Product[]
 
+  /**
+   * Opens the list of an account: at once with what this device kept of it
+   * (also without a network), then catching up with the server.
+   */
+  open(account: string | null): void
   load(): Promise<void>
   /**
    * Adds what was typed in «Añadir…» (or entries already read, such as a
@@ -66,11 +74,15 @@ export interface ListState {
   restore(items: Item[]): void
   /** Returns what was removed, for «Deshacer». */
   clear(scope: ClearScope): Item[]
-  /** Sends what is waiting now (the connection is back, or «Reintentar»). */
+  /** Sends what is waiting now, then catches up (the connection or the app is back, «Reintentar»). */
   retry(): void
+  /** The browser says the connection is gone. */
+  connectionLost(): void
+  /** The browser says the connection is back: what waits goes now. */
+  connectionBack(): void
   /** The session is back after it ended: carry on. */
   resume(): void
-  /** Another account, or none: forget everything. */
+  /** Another account, or none: forget everything in memory (what the device keeps stays). */
   reset(): void
 }
 
@@ -79,21 +91,49 @@ export interface ListDeps {
   now: () => number
   newId: () => string
   notify: (text: string) => void
+  /** Where each account's list is kept between visits. */
+  storage: KeyValueStorage | null
 }
 
 const EMPTY: ListSnapshot = { revision: 0, items: [] }
 
-/** Waits between attempts while the server cannot be reached. */
-export const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000] as const
-/** A change the server keeps failing on (5xx) is given up after this many tries. */
+/**
+ * Waits between attempts while the server cannot be reached, growing up to a
+ * minute. Coming back to the app, the connection coming back, a new change
+ * and, with the app in view, every refresh (see sync.ts) try again at once.
+ */
+export const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 40_000, 60_000] as const
+/** A change the server keeps failing on (500) is given up after this many tries. */
 const SERVER_ERROR_TRIES = 3
+
+/**
+ * The server cannot be reached: no network, or it is down for a moment (the
+ * proxy in front of it answers, as while a new version starts).
+ */
+function unreachable(status: number): boolean {
+  return (
+    status === 0 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    (status >= 520 && status <= 530)
+  )
+}
+
+/** The server asks to wait a moment (too many requests, or it took too long). */
+function busy(status: number): boolean {
+  return status === 408 || status === 429
+}
 
 const initial = {
   status: 'idle' as ListStatus,
+  account: null as string | null,
   base: EMPTY,
-  queue: [],
-  items: [],
+  queue: [] as Queued[],
+  items: [] as Item[],
   failures: 0,
+  offline: false,
+  backlog: false,
   products: [] as Product[],
 }
 
@@ -102,9 +142,13 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
   const now = deps.now ?? Date.now
   const newId = deps.newId ?? (() => crypto.randomUUID())
   const notify = deps.notify ?? ((text: string) => showToast(text))
+  const storage = deps.storage === undefined ? deviceStorage() : deps.storage
 
   let seq = 0
   let sending = false
+  // While the list is being loaded nothing is sent: an answer to a change
+  // could otherwise arrive before an older copy of the list.
+  let loading = false
   let paused = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let serverErrors = 0
@@ -115,12 +159,17 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
   // The learned sections by key, made again only when the products change.
   let learned: { products: Product[]; sections: Map<string, SectionId> } | undefined
 
-  return create<ListState>()((set, get) => {
+  const store = create<ListState>()((set, get) => {
     const at = (offsetMs = 0) => new Date(now() + offsetMs).toISOString()
     const ops = (queue: Queued[]) => queue.map((queued) => queued.op)
 
     function setBase(base: ListSnapshot) {
       set((state) => ({ base, items: applyOps(base.items, ops(state.queue)) }))
+    }
+
+    /** The server answered: whatever it was, there is a connection. */
+    function reached() {
+      if (get().offline) set({ offline: false })
     }
 
     function sectionsLearned(): Map<string, SectionId> {
@@ -151,13 +200,24 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         queue: [...state.queue, { seq: ++seq, op }],
         items: applyOp(state.items, op),
       }))
+      // Someone is using the list: worth trying now, even if a retry was due later.
+      sendNow()
+    }
+
+    function sendNow() {
+      clearTimeout(retryTimer)
+      retryTimer = undefined
       void flush()
     }
 
     function drop(failed: Queued) {
       set((state) => {
         const queue = state.queue.filter((queued) => queued.seq !== failed.seq)
-        return { queue, items: applyOps(state.base.items, ops(queue)) }
+        return {
+          queue,
+          items: applyOps(state.base.items, ops(queue)),
+          backlog: state.backlog && queue.length > 0,
+        }
       })
     }
 
@@ -199,16 +259,21 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         paused = true
         return false
       }
-      const temporary = error.status === 0 || error.status === 429 || error.status >= 500
-      if (temporary) {
-        // Catching up with the server can wait for the next change.
+      if (unreachable(error.status)) set({ offline: true })
+      else reached()
+      if (unreachable(error.status) || busy(error.status) || error.status >= 500) {
+        // Catching up with the server can wait for the next time.
         if (!failed) return false
-        if (error.status !== 0 && ++serverErrors >= SERVER_ERROR_TRIES) {
-          serverErrors = 0
-          drop(failed)
-          notify('No se pudo guardar un cambio. Vuelve a intentarlo.')
-          return true
+        // A change the server itself fails on would block the rest forever.
+        if (error.status >= 500 && !unreachable(error.status)) {
+          if (++serverErrors >= SERVER_ERROR_TRIES) {
+            serverErrors = 0
+            drop(failed)
+            notify('No se pudo guardar un cambio. Vuelve a intentarlo.')
+            return true
+          }
         }
+        set({ backlog: true })
         scheduleRetry()
         return false
       }
@@ -221,7 +286,8 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
     }
 
     async function flush(): Promise<void> {
-      if (sending || paused || retryTimer !== undefined || get().status !== 'ready') return
+      if (sending || loading || paused || retryTimer !== undefined) return
+      if (get().status !== 'ready') return
       sending = true
       const mine = generation
       try {
@@ -236,12 +302,20 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
               set((state) => {
                 const base = applyResponse(state.base, next.op, response)
                 const queue = state.queue.filter((queued) => queued.seq !== next.seq)
-                return { base, queue, items: applyOps(base.items, ops(queue)), failures: 0 }
+                return {
+                  base,
+                  queue,
+                  items: applyOps(base.items, ops(queue)),
+                  failures: 0,
+                  offline: false,
+                  backlog: state.backlog && queue.length > 0,
+                }
               })
             } else {
               // Nothing waiting: catch up with changes made elsewhere (Claude, another device).
               const fresh = await api.get(stale ? undefined : get().base.revision)
               if (mine !== generation) return
+              reached()
               stale = false
               if (fresh) {
                 setBase(fresh)
@@ -274,22 +348,64 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
     return {
       ...initial,
 
+      open(account) {
+        if (account === get().account) {
+          // Back to the list (from «Ajustes»): catch up.
+          const { status } = get()
+          if (status === 'idle' || status === 'error') void get().load()
+          else get().retry()
+          return
+        }
+        get().reset()
+        const saved = account ? readSaved(storage, account) : null
+        if (saved) {
+          seq = Math.max(seq, ...saved.queue.map((queued) => queued.seq))
+          set({
+            account,
+            status: 'ready',
+            base: saved.base,
+            products: saved.products,
+            queue: saved.queue,
+            items: applyOps(saved.base.items, ops(saved.queue)),
+            backlog: saved.queue.length > 0,
+          })
+        } else {
+          set({ account })
+        }
+        void get().load()
+      },
+
       async load() {
         const mine = generation
+        // With a copy on screen already (kept on the device), only what changed since comes.
+        const known = get().status === 'ready' ? get().base.revision : undefined
         if (get().status !== 'ready') set({ status: 'loading' })
+        loading = true
         try {
-          const [snapshot, known] = await Promise.all([api.get(), api.products().catch(() => null)])
+          const [snapshot, fresh] = await Promise.all([
+            api.get(known),
+            api.products().catch(() => null),
+          ])
           if (mine !== generation) return
+          // Changes still waiting go on top of the newer copy: a revision
+          // that came meanwhile (Claude, another device) and what was done
+          // here, together. On the same item the last change wins, as on the server.
           if (snapshot) setBase(snapshot)
-          if (known && get().queue.length === 0) set({ products: known.products })
+          if (fresh && get().queue.length === 0) set({ products: fresh.products })
           stale = false
-          set({ status: 'ready' })
-          if (get().queue.length > 0) void flush()
+          set({ status: 'ready', offline: false })
         } catch (error) {
           if (mine !== generation) return
-          if (error instanceof ApiError && error.status === 401) paused = true
+          if (error instanceof ApiError) {
+            if (error.status === 401) paused = true
+            else if (unreachable(error.status)) set({ offline: true })
+          }
           if (get().status !== 'ready') set({ status: 'error' })
+        } finally {
+          if (mine === generation) loading = false
         }
+        // What waits goes now (or starts waiting for its next try).
+        if (get().status === 'ready' && get().queue.length > 0) void flush()
       },
 
       add(input) {
@@ -370,10 +486,23 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       },
 
       retry() {
-        clearTimeout(retryTimer)
-        retryTimer = undefined
-        if (get().status === 'error') void get().load()
-        else void flush()
+        if (get().status === 'error') {
+          clearTimeout(retryTimer)
+          retryTimer = undefined
+          void get().load()
+        } else {
+          sendNow()
+        }
+      },
+
+      connectionLost() {
+        set({ offline: true })
+      },
+
+      connectionBack() {
+        // «Enviando…» until the server says otherwise.
+        set({ offline: false })
+        get().retry()
       },
 
       resume() {
@@ -387,6 +516,7 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         clearTimeout(retryTimer)
         retryTimer = undefined
         sending = false
+        loading = false
         paused = false
         serverErrors = 0
         stale = false
@@ -394,6 +524,31 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       },
     }
   })
+
+  // What changes is kept on the device at once (before the next task), so
+  // closing the app right after a change does not lose it.
+  let unsaved: { list: boolean; queue: boolean } | null = null
+  store.subscribe((state, previous) => {
+    // Opening another account (or none) brings its own copy: nothing new to keep.
+    if (state.account === null || state.account !== previous.account) return
+    const list = state.base !== previous.base || state.products !== previous.products
+    const queue = state.queue !== previous.queue
+    if (!list && !queue) return
+    if (!unsaved) {
+      unsaved = { list: false, queue: false }
+      queueMicrotask(() => {
+        const pending = unsaved
+        unsaved = null
+        const { account, base, products, queue: waiting } = store.getState()
+        if (!pending || account === null) return
+        if (pending.list) saveList(storage, account, { base, products })
+        if (pending.queue) saveQueue(storage, account, waiting)
+      })
+    }
+    unsaved.list ||= list
+    unsaved.queue ||= queue
+  })
+  return store
 }
 
 /** The list of the account that is logged in. */

@@ -12,7 +12,7 @@ interface Manifest {
   icons: { src: string; sizes: string; purpose?: string }[]
 }
 
-test('se instala como app: manifiesto, iconos y service worker; sin red, abre igual', async ({
+test('se instala como app: manifiesto, iconos y service worker; sin red, abre igual y con la lista', async ({
   page,
   context,
 }) => {
@@ -48,7 +48,6 @@ test('se instala como app: manifiesto, iconos y service worker; sin red, abre ig
   }
 
   // The service worker installs itself, and the next load goes through it.
-  await login(page)
   await expect
     .poll(() => page.evaluate(async () => (await navigator.serviceWorker.ready).active?.state))
     .toBe('activated')
@@ -57,13 +56,23 @@ test('se instala como app: manifiesto, iconos y service worker; sin red, abre ig
     .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
     .toBe(true)
 
-  // Without a network the app still opens (not the browser's error page) and says so.
+  // Without a network the app still opens (not the browser's error page). With
+  // no account on this device yet, it says the server cannot be reached.
   await context.setOffline(true)
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Sin conexión' })).toBeVisible()
   await context.setOffline(false)
   await page.getByRole('button', { name: 'Reintentar' }).click()
+  await expect(page.getByLabel('Correo')).toBeVisible()
+
+  // Once someone entered here, it opens with their list, and says it has no connection.
+  await login(page)
+  await context.setOffline(true)
+  await page.reload()
   await expect(page.getByLabel('Añadir a la lista')).toBeVisible()
+  await expect(page.getByText('Sin conexión', { exact: true })).toBeVisible()
+  await context.setOffline(false)
+  await expect(page.getByText('Sin conexión', { exact: true })).toHaveCount(0)
 })
 
 test('Chrome la puede instalar: DevTools › Application no muestra errores', async ({ baseURL }) => {

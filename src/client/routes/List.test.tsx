@@ -368,6 +368,48 @@ describe('the list screen', () => {
     expect(server.state.items.map((i) => i.name)).toEqual(['Pan'])
   })
 
+  it('says at once when the connection goes, and «Enviando…» while what waited goes', async () => {
+    let online = true
+    let answer = () => {}
+    const { server, user } = setup([], (fake) => ({
+      'POST /api/items': async (init, url) => {
+        if (!online) return offline(init, url)
+        await new Promise<void>((resolve) => {
+          answer = resolve
+        })
+        return (fake.routes['POST /api/items'] as Handler)(init, url)
+      },
+    }))
+    await screen.findByRole('heading', { name: 'Tu lista está vacía' })
+    online = false
+    window.dispatchEvent(new Event('offline'))
+    expect(await screen.findByText('Sin conexión')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Añadir a la lista'), 'pan, leche{Enter}')
+    expect(await screen.findByText('Sin conexión · 1 cambio por enviar')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Añadir a la lista'), 'café{Enter}')
+    expect(await screen.findByText('Sin conexión · 2 cambios por enviar')).toBeInTheDocument()
+
+    online = true
+    window.dispatchEvent(new Event('online'))
+    expect(await screen.findByText('Enviando…')).toBeInTheDocument()
+    answer()
+    await vi.waitFor(() => expect(server.state.items).toHaveLength(2))
+    answer()
+    await vi.waitFor(() => expect(screen.queryByText('Enviando…')).not.toBeInTheDocument())
+    expect(server.state.items.map((i) => i.name)).toEqual(['Pan', 'Leche', 'Café'])
+    expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument()
+  })
+
+  it('picks up by itself what changed elsewhere, on coming back to the app', async () => {
+    const { server } = setup([item('a', 'Leche')])
+    expect(await screen.findByRole('checkbox', { name: 'Leche' })).toBeInTheDocument()
+    // Claude added something meanwhile.
+    server.state.items = [...server.state.items, item('b', 'Café')]
+    server.state.revision++
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(await screen.findByRole('checkbox', { name: 'Café' })).toBeInTheDocument()
+  })
+
   it('says when the list cannot be loaded, and retries', async () => {
     let online = false
     const { user } = setup([item('a', 'Leche')], (fake) => ({

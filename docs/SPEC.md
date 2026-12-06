@@ -86,7 +86,7 @@ Mover un artículo de sección le enseña a la lista: la próxima vez irá direc
 - **Quitar comprados** borra todo lo comprado, con «Deshacer» igual que al borrar.
 - **Menú ⋯** de arriba: «Vaciar la lista» (con confirmación: borra pendientes y comprados), «Ajustes» y «Salir».
 - **Lista vacía:** invita a añadir lo primero y recuerda que también puedes pedírselo a Claude.
-- Un aviso discreto bajo la cabecera cuando hace falta: «Sin conexión · 3 cambios por enviar», «Enviando…», «Nueva versión · Actualizar».
+- Un aviso discreto bajo la cabecera cuando hace falta: «Sin conexión», «Sin conexión · 3 cambios por enviar», «Enviando…», «Nueva versión · Actualizar».
 
 ### Ajustes (`/ajustes`)
 
@@ -116,14 +116,14 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 
 ## En la tienda, sin señal
 
-- La app instalada abre aunque no haya conexión y muestra la última lista que vio.
-- Marcar, añadir, editar y borrar funcionan sin conexión: los cambios esperan en el teléfono y se envían solos al volver la señal.
+- La app instalada abre aunque no haya conexión, con la última cuenta que entró en ese teléfono, y muestra la última lista que vio.
+- Marcar, añadir, editar y borrar funcionan sin conexión: los cambios esperan en el teléfono (aunque se cierre la app) y se envían solos al volver la señal.
 - Si mientras tanto la lista cambió en otro sitio (por ejemplo, Claude añadió algo), se juntan las dos cosas; si los dos tocaron el mismo artículo, gana el último cambio.
 - Con conexión y la app a la vista, la lista se actualiza sola.
 
 ## Privacidad y datos
 
-- Una cuenta por persona: el correo es el usuario y la contraseña se guarda con bcrypt. Sesiones de 30 días que se alargan mientras se usan; «Salir» la cierra.
+- Una cuenta por persona: el correo es el usuario y la contraseña se guarda con bcrypt. Sesiones de 30 días que se alargan mientras se usan; «Salir» la cierra y borra del teléfono la copia de la lista y lo que estuviera por enviar.
 - Sin correos de ningún tipo: compras no usa ningún servicio de correo (ni verificación, ni códigos, ni enlaces, ni recuperación de contraseña). Cada persona recuerda su contraseña; si alguien la pierde, el dueño la cambia en la base (receta en el README).
 - Las sesiones, los tokens personales y los de OAuth se guardan solo como hash.
 - Datos en un Postgres del propio servidor (Coolify), con copia diaria automática (se guardan 14).

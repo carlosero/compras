@@ -11,8 +11,10 @@ import type {
 import { learnedSections, type Product } from '../../shared/products'
 import { classify } from '../../shared/sections/classify'
 import { ApiError } from '../api'
+import type { KeyValueStorage } from '../storage'
+import { memoryStorage } from '../test/storage'
 import { applyOp, describeAdd, type ListOp, rememberAdded, rememberCorrection } from './ops'
-import { createListStore, type ListDeps } from './store'
+import { createListStore, type ListDeps, RETRY_DELAYS_MS } from './store'
 
 const START = Date.UTC(2026, 11, 5, 12)
 
@@ -27,13 +29,18 @@ function fakeServer(items: Item[] = []) {
     productRequests: 0,
     /** Every entry sent to add, as it was sent. */
     sent: [] as AddItemInput[],
+    /** No connection: every request fails until it is back. */
+    down: false,
   }
   const failures: ApiError[] = []
   const fail = (status: number, code = 'bad_request', error = 'No.') =>
     failures.push(new ApiError(status, status ? { error, code: code as never } : null, error))
 
+  const noConnection = () => new ApiError(0, null, 'No hay conexión con el servidor.')
+
   async function change<T>(name: string, op: ListOp, answer: (before: Item[]) => T): Promise<T> {
     state.calls.push(name)
+    if (state.down) throw noConnection()
     const failure = failures.shift()
     if (failure) throw failure
     const before = state.items
@@ -45,6 +52,7 @@ function fakeServer(items: Item[] = []) {
   const api: ListDeps['api'] = {
     async get(revision?: number): Promise<ListSnapshot | null> {
       state.calls.push(revision === undefined ? 'get' : `get ${revision}`)
+      if (state.down) throw noConnection()
       const failure = failures.shift()
       if (failure) throw failure
       return revision === state.revision ? null : { revision: state.revision, items: state.items }
@@ -114,18 +122,34 @@ function fakeServer(items: Item[] = []) {
   return { state, api, fail }
 }
 
-function setup(items: Item[] = []) {
+function setup(items: Item[] = [], storage: KeyValueStorage | null = null) {
   const server = fakeServer(items)
   let ids = 0
   const notify = vi.fn()
-  const store = createListStore({
+  const deps: Partial<ListDeps> = {
     api: server.api,
     now: () => START,
     newId: () => `id-${++ids}`,
     notify,
-  })
-  return { server, store, notify }
+    storage,
+  }
+  const store = createListStore(deps)
+  /** The app closed and opened again on the same device (and the same server). */
+  const reopen = () => {
+    store.getState().reset()
+    return createListStore(deps)
+  }
+  return { server, store, notify, reopen }
 }
+
+/** A change made elsewhere (Claude, another device) while this one was away. */
+function elsewhere(server: ReturnType<typeof fakeServer>, op: ListOp) {
+  server.state.items = applyOp(server.state.items, op)
+  server.state.revision++
+}
+
+const rows = (items: Item[]) =>
+  items.map((i) => `${i.name}${i.quantity ? ` ${i.quantity}` : ''}${i.boughtAt ? ' ✓' : ''}`)
 
 /** Lets the sync loop run until it has nothing left to do. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -494,5 +518,222 @@ describe('the list store', () => {
     store.getState().retry()
     await settle()
     expect(store.getState().status).toBe('ready')
+  })
+})
+
+describe('the list kept on the device', () => {
+  const AT = new Date(START).toISOString()
+
+  it('keeps the list and what waits, and opens with them at once, also without a network', async () => {
+    const storage = memoryStorage()
+    const { store, server, reopen } = setup([], storage)
+    store.getState().open('ana')
+    await settle()
+    store.getState().add('leche, pan')
+    await settle()
+    expect(rows(server.state.items)).toEqual(['Leche', 'Pan'])
+
+    // In the store without a network: marked here, it waits.
+    server.state.down = true
+    store.getState().toggle('id-1')
+    await settle()
+    expect(store.getState()).toMatchObject({ offline: true, backlog: true })
+    expect(storage.contents()['compras:v1:ana:outbox']).toMatchObject([
+      { op: { kind: 'update', id: 'id-1', patch: { bought: true } } },
+    ])
+
+    // The app closes and opens again, still without a network: all there at once.
+    const again = reopen()
+    again.getState().open('ana')
+    expect(again.getState()).toMatchObject({ status: 'ready', account: 'ana', backlog: true })
+    expect(rows(again.getState().items)).toEqual(['Leche ✓', 'Pan'])
+    expect(again.getState().products.map((p) => p.name)).toEqual(['Pan', 'Leche'])
+    await settle()
+    expect(again.getState().offline).toBe(true)
+    expect(rows(server.state.items)).toEqual(['Leche', 'Pan'])
+
+    // The connection is back: what waited goes, and the device forgets it.
+    server.state.down = false
+    again.getState().retry()
+    await settle()
+    expect(again.getState()).toMatchObject({ offline: false, backlog: false, queue: [] })
+    expect(rows(server.state.items)).toEqual(['Leche ✓', 'Pan'])
+    expect(storage.contents()['compras:v1:ana:outbox']).toEqual([])
+  })
+
+  it('puts what waits on top of a newer copy of the list: on the same item the last change wins', async () => {
+    const storage = memoryStorage()
+    const { store, server, reopen } = setup([], storage)
+    store.getState().open('ana')
+    await settle()
+    store.getState().add('leche, pan, huevos')
+    await settle()
+
+    // Without a network, here: Leche bought, and 2 of Pan.
+    server.state.down = true
+    store.getState().toggle('id-1')
+    store.getState().update('id-2', { quantity: '2' })
+    await settle()
+    expect(store.getState().queue).toHaveLength(2)
+
+    // Meanwhile, elsewhere (Claude): Café added, Pan to 1 bolsa, Huevos removed.
+    elsewhere(server, {
+      kind: 'add',
+      at: AT,
+      entries: [{ id: 'cafe', name: 'Café', section: 'aisles' }],
+    })
+    elsewhere(server, { kind: 'update', at: AT, id: 'id-2', patch: { quantity: '1 bolsa' } })
+    elsewhere(server, { kind: 'remove', id: 'id-3' })
+
+    // Opening again with a connection: first the device's copy, then the
+    // newer one with what waited on top, and that is what the server ends with.
+    server.state.down = false
+    const again = reopen()
+    const seen: string[][] = []
+    again.subscribe((state) => seen.push(rows(state.items)))
+    again.getState().open('ana')
+    await settle()
+    const shown = seen.filter((list) => list.length > 0)
+    expect(shown[0]).toEqual(['Leche ✓', 'Pan 2', 'Huevos'])
+    expect(shown.at(-1)).toEqual(['Leche ✓', 'Pan 2', 'Café'])
+    expect(shown.filter((list) => list.includes('Pan 1 bolsa'))).toEqual([])
+    expect(rows(server.state.items)).toEqual(['Leche ✓', 'Pan 2', 'Café'])
+    expect(again.getState()).toMatchObject({ queue: [], backlog: false })
+  })
+
+  it('tries again with a growing wait up to a minute, and at once on a new change', async () => {
+    vi.useFakeTimers()
+    const { store, server } = setup()
+    store.getState().open(null)
+    await vi.advanceTimersByTimeAsync(0)
+    server.state.down = true
+    store.getState().add('pan')
+    await vi.advanceTimersByTimeAsync(0)
+    const attempts = () => server.state.calls.filter((call) => call === 'add').length
+    expect(attempts()).toBe(1)
+
+    for (const wait of [...RETRY_DELAYS_MS, 60_000, 60_000]) {
+      const before = attempts()
+      await vi.advanceTimersByTimeAsync(wait - 1)
+      expect(attempts()).toBe(before)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(attempts()).toBe(before + 1)
+    }
+    expect(RETRY_DELAYS_MS.at(-1)).toBe(60_000)
+
+    // Someone is using the list: a new change does not wait for the next try.
+    server.state.down = false
+    store.getState().add('leche')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(rows(server.state.items)).toEqual(['Pan', 'Leche'])
+    expect(store.getState()).toMatchObject({ queue: [], failures: 0, offline: false })
+  })
+
+  it('takes a server down for a moment as no connection, and does not give up', async () => {
+    vi.useFakeTimers()
+    const { store, server, notify } = setup()
+    await store.getState().load()
+    server.fail(429)
+    store.getState().add('pan')
+    await vi.advanceTimersByTimeAsync(0)
+    // Busy is not offline, but the change waits all the same.
+    expect(store.getState()).toMatchObject({ offline: false, backlog: true })
+
+    for (const status of [502, 503, 504, 522, 503, 502]) server.fail(status)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.getState().offline).toBe(true)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(notify).not.toHaveBeenCalled()
+    expect(rows(server.state.items)).toEqual(['Pan'])
+    expect(store.getState()).toMatchObject({ offline: false, backlog: false, queue: [] })
+  })
+
+  it('stops on a 401 and keeps what waits, also on the device', async () => {
+    const storage = memoryStorage()
+    const { store, server, reopen } = setup([], storage)
+    store.getState().open('ana')
+    await settle()
+    server.fail(401, 'unauthorized')
+    store.getState().add('pan')
+    await settle()
+    store.getState().add('leche')
+    await settle()
+    expect(server.state.items).toEqual([])
+
+    // Even if the app closes before logging in again.
+    const again = reopen()
+    server.fail(401, 'unauthorized')
+    again.getState().open('ana')
+    await settle()
+    expect(rows(again.getState().items)).toEqual(['Pan', 'Leche'])
+    expect(server.state.calls.filter((call) => call === 'add')).toHaveLength(1)
+
+    again.getState().resume()
+    await settle()
+    expect(rows(server.state.items)).toEqual(['Pan', 'Leche'])
+    expect(storage.contents()['compras:v1:ana:outbox']).toEqual([])
+  })
+
+  it('drops a change the server refuses, also from the device, and says why', async () => {
+    const storage = memoryStorage()
+    const { store, server, notify } = setup([], storage)
+    store.getState().open('ana')
+    await settle()
+    store.getState().add('leche')
+    await settle()
+    server.fail(409, 'list_full', 'La lista ya tiene 500 artículos.')
+    store.getState().add('pan')
+    await settle()
+    expect(notify).toHaveBeenCalledWith('La lista ya tiene 500 artículos.')
+    expect(rows(store.getState().items)).toEqual(['Leche'])
+    expect(storage.contents()['compras:v1:ana:outbox']).toEqual([])
+  })
+
+  it('does not send while the list loads, so an older copy cannot undo a change', async () => {
+    const storage = memoryStorage()
+    const { store, server, reopen } = setup([], storage)
+    store.getState().open('ana')
+    await settle()
+    store.getState().add('pan')
+    await settle()
+
+    const get = server.api.get
+    let release = () => {}
+    server.api.get = async (revision) => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return get(revision)
+    }
+    const again = reopen()
+    again.getState().open('ana')
+    again.getState().toggle('id-1')
+    await settle()
+    expect(server.state.calls).not.toContain('update')
+
+    server.api.get = get
+    release()
+    await settle()
+    expect(rows(server.state.items)).toEqual(['Pan ✓'])
+    expect(rows(again.getState().items)).toEqual(['Pan ✓'])
+  })
+
+  it('opens each account with its own copy, and leaving one does not erase it', async () => {
+    const storage = memoryStorage()
+    const { store } = setup([], storage)
+    store.getState().open('ana')
+    await settle()
+    store.getState().add('pan')
+    await settle()
+
+    store.getState().open('luis')
+    expect(store.getState()).toMatchObject({ account: 'luis', status: 'loading', items: [] })
+    await settle()
+    store.getState().reset()
+    expect(Object.keys(storage.contents())).toContain('compras:v1:ana:list')
+
+    store.getState().open('ana')
+    expect(store.getState()).toMatchObject({ account: 'ana', status: 'ready' })
+    expect(rows(store.getState().items)).toEqual(['Pan'])
   })
 })

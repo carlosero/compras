@@ -29,6 +29,8 @@ export interface HealthInfo {
 }
 
 export interface SessionUserInfo {
+  /** The account's own id: this device keeps its copy of the list under it. */
+  id: string
   email: string
 }
 

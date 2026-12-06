@@ -9,6 +9,7 @@ import { ItemSheet, type SaveResult } from '../list/ItemSheet'
 import styles from '../list/List.module.css'
 import { type AddFeedback, groupList } from '../list/ops'
 import { useList } from '../list/store'
+import { keepInSync } from '../list/sync'
 import { usePwa } from '../pwa/state'
 import { useSession } from '../session'
 import { Button } from '../ui/Button'
@@ -52,11 +53,13 @@ export function List() {
   useDocumentTitle(null)
   const [, navigate] = useLocation()
   const logout = useSession((state) => state.logout)
+  const account = useSession((state) => state.user?.id ?? null)
   const status = useList((state) => state.status)
   const items = useList((state) => state.items)
   const products = useList((state) => state.products)
   const waiting = useList((state) => state.queue.length)
-  const failures = useList((state) => state.failures)
+  const offline = useList((state) => state.offline)
+  const backlog = useList((state) => state.backlog)
   const updateReady = usePwa((state) => state.updateReady)
   const view = useMemo(() => groupList(items), [items])
 
@@ -77,22 +80,13 @@ export function List() {
 
   const editing = editingId ? (items.find((item) => item.id === editingId) ?? null) : null
 
+  // The list of the account: at once from this device, then kept in step with the server.
   useEffect(() => {
-    const list = useList.getState()
-    if (list.status === 'idle' || list.status === 'error') void list.load()
-    else list.retry()
-    const retry = () => useList.getState().retry()
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') retry()
-    }
-    window.addEventListener('online', retry)
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      window.removeEventListener('online', retry)
-      document.removeEventListener('visibilitychange', onVisible)
-      clearTimeout(flashTimer.current)
-    }
-  }, [])
+    useList.getState().open(account)
+    return keepInSync()
+  }, [account])
+
+  useEffect(() => () => clearTimeout(flashTimer.current), [])
 
   // The item went away while its sheet was open (removed elsewhere).
   useEffect(() => {
@@ -189,9 +183,13 @@ export function List() {
   }
 
   const ready = status === 'ready'
-  const notice =
-    waiting > 0 && failures > 0
-      ? `Sin conexión · ${waiting} ${waiting === 1 ? 'cambio' : 'cambios'} por enviar`
+  const pending = `${waiting} ${waiting === 1 ? 'cambio' : 'cambios'} por enviar`
+  const notice = offline
+    ? waiting > 0
+      ? `Sin conexión · ${pending}`
+      : 'Sin conexión'
+    : backlog && waiting > 0
+      ? 'Enviando…'
       : null
 
   return (
