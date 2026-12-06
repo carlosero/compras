@@ -2,19 +2,26 @@ import { describe, expect, it } from 'vitest'
 import { MIGRATIONS, migrate } from './migrations'
 import { emptyDatabase, makeTestDatabase, pgliteSql } from './test-helpers'
 
+/** Building a database from nothing is the slow part of the tests; on CI it gets time. */
+const FROM_SCRATCH_MS = 30_000
+
 describe('migrate', () => {
-  it('builds an empty database from scratch and records every migration', async () => {
-    const sql = pgliteSql(await emptyDatabase())
-    try {
-      expect(await migrate(sql)).toBe(MIGRATIONS.length)
-      const rows = await sql.query<{ version: number }>(
-        'SELECT version FROM schema_migrations ORDER BY version',
-      )
-      expect(rows.map((row) => row.version)).toEqual(MIGRATIONS.map((_, index) => index + 1))
-    } finally {
-      await sql.close()
-    }
-  })
+  it(
+    'builds an empty database from scratch and records every migration',
+    async () => {
+      const sql = pgliteSql(await emptyDatabase())
+      try {
+        expect(await migrate(sql)).toBe(MIGRATIONS.length)
+        const rows = await sql.query<{ version: number }>(
+          'SELECT version FROM schema_migrations ORDER BY version',
+        )
+        expect(rows.map((row) => row.version)).toEqual(MIGRATIONS.map((_, index) => index + 1))
+      } finally {
+        await sql.close()
+      }
+    },
+    FROM_SCRATCH_MS,
+  )
 
   it('applies nothing the second time', async () => {
     const sql = await makeTestDatabase()

@@ -1,7 +1,7 @@
 import { PGlite, type PGliteInterface } from '@electric-sql/pglite'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 import type { Hono } from 'hono'
-import { onTestFinished } from 'vitest'
+import { beforeAll, onTestFinished } from 'vitest'
 import { createApp } from './app'
 import { loadConfig } from './config'
 import { type AuthLimiters, defaultAuthLimiters } from './limits'
@@ -50,6 +50,14 @@ function migratedTemplate(): Promise<PGliteInterface> {
   })()
   return template
 }
+
+// Otherwise the first test of each file pays for preparing the template
+// (PGlite in WebAssembly and every migration): on a busy CI machine that takes
+// longer than a test's own time. Every file that uses these helpers prepares
+// it before its tests, with time to spare.
+beforeAll(async () => {
+  await migratedTemplate()
+}, 60_000)
 
 /**
  * A fresh, migrated database. Made inside a test, it is closed when the test
