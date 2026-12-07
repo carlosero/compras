@@ -648,6 +648,39 @@ describe('the list kept on the device', () => {
     expect(store.getState()).toMatchObject({ offline: false, backlog: false, queue: [] })
   })
 
+  it('keeps «Sin conexión» while the browser says so, even if an answer already on its way arrives', async () => {
+    const server = fakeServer()
+    let browserOnline = true
+    const store = createListStore({
+      api: server.api,
+      now: () => START,
+      newId: () => 'id-1',
+      notify: vi.fn(),
+      storage: null,
+      online: () => browserOnline,
+    })
+    await store.getState().load()
+
+    // The change goes out, and the connection is gone before its answer is read.
+    store.getState().add('pan')
+    browserOnline = false
+    store.getState().connectionLost()
+    await settle()
+    expect(rows(server.state.items)).toEqual(['Pan'])
+    expect(store.getState()).toMatchObject({ offline: true, queue: [] })
+
+    // A catch-up that gets through does not hide it either.
+    store.getState().retry()
+    await settle()
+    expect(store.getState().offline).toBe(true)
+
+    // Only the browser saying it is back does.
+    browserOnline = true
+    store.getState().connectionBack()
+    await settle()
+    expect(store.getState().offline).toBe(false)
+  })
+
   it('stops on a 401 and keeps what waits, also on the device', async () => {
     const storage = memoryStorage()
     const { store, server, reopen } = setup([], storage)

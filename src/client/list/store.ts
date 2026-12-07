@@ -93,6 +93,8 @@ export interface ListDeps {
   notify: (text: string) => void
   /** Where each account's list is kept between visits. */
   storage: KeyValueStorage | null
+  /** Whether the browser says there is a network (`navigator.onLine`). */
+  online: () => boolean
 }
 
 const EMPTY: ListSnapshot = { revision: 0, items: [] }
@@ -143,6 +145,8 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
   const newId = deps.newId ?? (() => crypto.randomUUID())
   const notify = deps.notify ?? ((text: string) => showToast(text))
   const storage = deps.storage === undefined ? deviceStorage() : deps.storage
+  const online =
+    deps.online ?? (() => typeof navigator === 'undefined' || navigator.onLine !== false)
 
   let seq = 0
   let sending = false
@@ -167,9 +171,13 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       set((state) => ({ base, items: applyOps(base.items, ops(state.queue)) }))
     }
 
-    /** The server answered: whatever it was, there is a connection. */
+    /**
+     * The server answered: whatever it was, there is a connection. Unless the
+     * browser has said since that it is gone: an answer that was already on
+     * its way does not hide «Sin conexión» (its «online» event clears it).
+     */
     function reached() {
-      if (get().offline) set({ offline: false })
+      if (get().offline && online()) set({ offline: false })
     }
 
     function sectionsLearned(): Map<string, SectionId> {
@@ -307,7 +315,7 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
                   queue,
                   items: applyOps(base.items, ops(queue)),
                   failures: 0,
-                  offline: false,
+                  offline: !online(),
                   backlog: state.backlog && queue.length > 0,
                 }
               })
@@ -393,7 +401,7 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
           if (snapshot) setBase(snapshot)
           if (fresh && get().queue.length === 0) set({ products: fresh.products })
           stale = false
-          set({ status: 'ready', offline: false })
+          set({ status: 'ready', offline: !online() })
         } catch (error) {
           if (mine !== generation) return
           if (error instanceof ApiError) {
