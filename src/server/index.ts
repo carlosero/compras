@@ -7,6 +7,7 @@ import { createApp } from './app'
 import { hashPassword } from './auth'
 import { loadConfig, missingDatabaseMessage } from './config'
 import { Accounts } from './domain/accounts'
+import { OAuthStore } from './domain/oauth'
 import { describeError } from './errors'
 import { type CleanupTask, scheduleCleanup } from './maintenance'
 import { migrate } from './migrations'
@@ -39,6 +40,7 @@ try {
 }
 
 const accounts = new Accounts(sql)
+const oauth = new OAuthStore(sql)
 
 // Development only: the account of .env.example, so there is always a way in.
 if (config.devAccount) {
@@ -64,6 +66,8 @@ if (config.production && !config.appUrlSet) {
 // Expired rows are useless: they go now and once a day.
 const cleanupTasks: CleanupTask[] = [
   { name: 'las sesiones caducadas', run: () => accounts.deleteExpiredSessions() },
+  { name: 'los códigos de OAuth vencidos', run: () => oauth.deleteExpiredCodes() },
+  { name: 'los tokens de OAuth caducados', run: () => oauth.deleteExpiredTokens() },
 ]
 const stopCleanup = scheduleCleanup(cleanupTasks)
 

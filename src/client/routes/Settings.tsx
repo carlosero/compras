@@ -3,6 +3,7 @@ import { install } from '../pwa/install'
 import { usePwa } from '../pwa/state'
 import { useSession } from '../session'
 import { ConnectClaude } from '../settings/ConnectClaude'
+import { ConnectedApps } from '../settings/ConnectedApps'
 import { PersonalTokens } from '../settings/PersonalTokens'
 import { Button } from '../ui/Button'
 import { BackIcon } from '../ui/icons'
@@ -47,7 +48,7 @@ function InstallApp() {
   )
 }
 
-/** «Ajustes»: the account, installing the app and connecting Claude. */
+/** «Ajustes»: the account, installing the app, connecting Claude and what is connected. */
 export function Settings() {
   useDocumentTitle('Ajustes')
   const email = useSession((state) => state.user?.email)
@@ -86,6 +87,7 @@ export function Settings() {
       </section>
 
       <ConnectClaude />
+      <ConnectedApps />
       <PersonalTokens />
     </main>
   )

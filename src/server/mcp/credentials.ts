@@ -1,6 +1,8 @@
 import { PERSONAL_TOKEN_PREFIX } from '../../shared/tokens'
 import type { SessionUser } from '../domain/accounts'
+import type { OAuthStore } from '../domain/oauth'
 import type { PersonalTokens } from '../domain/tokens'
+import { ACCESS_TOKEN_PREFIX } from '../oauth/tokens'
 
 /**
  * The credential a request to /mcp brings: `x-api-key` first, then
@@ -21,6 +23,7 @@ const WELL_FORMED = /^[a-z]+_[A-Za-z0-9_-]{43}$/
 
 export interface CredentialDeps {
   tokens: PersonalTokens
+  oauth: OAuthStore
 }
 
 /**
@@ -33,5 +36,6 @@ export async function resolveCredential(
 ): Promise<SessionUser | null> {
   if (!WELL_FORMED.test(credential)) return null
   if (credential.startsWith(PERSONAL_TOKEN_PREFIX)) return deps.tokens.verify(credential)
+  if (credential.startsWith(ACCESS_TOKEN_PREFIX)) return deps.oauth.verifyAccessToken(credential)
   return null
 }

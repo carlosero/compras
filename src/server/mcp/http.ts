@@ -7,6 +7,7 @@ import { type Context, Hono } from 'hono'
 import type { ApiErrorBody } from '../../shared/api'
 import type { SessionUser } from '../domain/accounts'
 import type { Lists } from '../domain/list'
+import type { OAuthStore } from '../domain/oauth'
 import type { PersonalTokens } from '../domain/tokens'
 import { describeError } from '../errors'
 import type { RateLimiter } from '../limits'
@@ -20,8 +21,9 @@ export interface McpDeps {
   appUrl: string
   lists: Lists
   tokens: PersonalTokens
+  oauth: OAuthStore
   limiter: TokenBuckets
-  /** Refused credentials per IP: each one costs a lookup in the database. */
+  /** Refused credentials per IP: past the limit, a refused one gets 429 instead of 401. */
   failedByIp: RateLimiter
   now: () => number
   /** Largest body read, in bytes. */
@@ -94,17 +96,22 @@ export function mcpRoutes(deps: McpDeps): Hono {
     const credential = presentedCredential(c.req.raw.headers)
     let user: SessionUser | null = null
     if (credential) {
-      const ip = clientIp(c)
-      const blocked = deps.failedByIp.check(ip, deps.now())
-      if (!blocked.allowed) {
-        return tooManyRequests(
-          c,
-          blocked.retryAfterSeconds,
-          'Demasiados intentos con credenciales que no valen. Espera unos minutos.',
-        )
-      }
+      // A valid credential always gets in, even from a blocked IP: Claude's
+      // apps share their way out, and one blocked IP would lock out everyone
+      // behind it. Only refused credentials count, and only they are refused.
       user = await resolveCredential(credential, deps)
-      if (!user) deps.failedByIp.hit(ip, deps.now())
+      if (!user) {
+        const ip = clientIp(c)
+        const blocked = deps.failedByIp.check(ip, deps.now())
+        if (!blocked.allowed) {
+          return tooManyRequests(
+            c,
+            blocked.retryAfterSeconds,
+            'Demasiados intentos con credenciales que no valen. Espera unos minutos.',
+          )
+        }
+        deps.failedByIp.hit(ip, deps.now())
+      }
     }
     if (!user) {
       c.header(

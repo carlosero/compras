@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createdOn, usedAgo } from './when'
+import { connectedSince, createdOn, usedAgo, usedAgoFeminine } from './when'
 
 // Local time: the tests build the dates the same way the screen reads them.
 const NOW = new Date(2026, 11, 6, 18, 30).getTime()
@@ -27,5 +27,23 @@ describe('when a token was made and used', () => {
 
   it('takes a clock a little ahead as just now', () => {
     expect(usedAgo(ago(-5_000), NOW)).toBe('usado hace un momento')
+  })
+})
+
+describe('when an app was connected and used', () => {
+  it('says since when it is connected', () => {
+    expect(connectedSince(new Date(2026, 11, 5, 9).toISOString(), NOW)).toBe('Desde el 5 dic.')
+    expect(connectedSince(new Date(2025, 10, 20).toISOString(), NOW)).toBe(
+      'Desde el 20 nov. de 2025',
+    )
+  })
+
+  it('says how long ago it was used, in the feminine (la app)', () => {
+    expect(usedAgoFeminine(null, NOW)).toBe('sin usar')
+    expect(usedAgoFeminine(ago(20_000), NOW)).toBe('usada hace un momento')
+    expect(usedAgoFeminine(ago(3 * MINUTE), NOW)).toBe('usada hace 3 min')
+    expect(usedAgoFeminine(ago(5 * HOUR), NOW)).toBe('usada hace 5 h')
+    expect(usedAgoFeminine(ago(DAY), NOW)).toBe('usada hace 1 día')
+    expect(usedAgoFeminine(new Date(2026, 9, 3).toISOString(), NOW)).toBe('usada el 3 oct.')
   })
 })

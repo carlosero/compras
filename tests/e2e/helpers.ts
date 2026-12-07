@@ -15,7 +15,9 @@ export async function ensureAccount(page: Page, email = E2E_EMAIL): Promise<void
     const register = await page.request.post('/api/auth/register', { data, headers })
     expect(register.status()).toBe(201)
   }
-  await page.request.post('/api/auth/logout', { headers })
+  // JSON, as the CSRF guard asks of anything that changes data.
+  const logout = await page.request.post('/api/auth/logout', { data: {}, headers })
+  expect(logout.ok()).toBe(true)
 }
 
 /** The page shows the list, and the session is the one of `email`. */

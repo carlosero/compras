@@ -34,10 +34,10 @@ src/
   shared/          modelo, esquemas Zod, texto (parseEntry, itemKey), cuentas, match.ts (findItem, findSection: lo que nombra el MCP), tokens.ts (tokens personales)
     sections/      SECTIONS, dictionary.ts, classify.ts
   server/          index.ts (arranque), app.ts (Hono), config.ts, sql.ts, migrations.ts, security.ts, https.ts
-    domain/        list.ts, products.ts, accounts.ts, tokens.ts: la única capa que toca la base
+    domain/        list.ts, products.ts, accounts.ts, tokens.ts, oauth.ts (clientes, códigos, tokens y conexiones): la única capa que toca la base
     routes/        auth, list (la lista y sus artículos), products, tokens, connections, oauth; request.ts (leer el cuerpo con Zod, ids uuid)
     mcp/           server.ts (herramientas), http.ts (POST /mcp: host, credencial y límite), credentials.ts (token personal u OAuth), rateLimit.ts (cubeta por cuenta)
-    oauth/         metadata.ts, clients.ts, authorize.ts, grants.ts, tokens.ts
+    oauth/         metadata.ts (descubrimiento), clients.ts (registro y credenciales del cliente), authorize.ts (validar la petición, página de error), grants.ts (POST /oauth/token), tokens.ts (prefijos, duraciones y PKCE)
   client/
     main.tsx, App.tsx, api.ts, session.ts, storage.ts (lo que guarda el dispositivo)
     routes/        Login, Register, List, Settings, Connect
@@ -161,8 +161,8 @@ CREATE TABLE personal_tokens (
 );
 
 CREATE TABLE oauth_clients (
-  client_id                   text PRIMARY KEY,
-  client_name                 text,
+  client_id                   text PRIMARY KEY,  -- un uuid
+  client_name                 text,              -- 1..100; sin nombre, «App sin nombre»
   redirect_uris               jsonb NOT NULL,
   token_endpoint_auth_method  text NOT NULL,     -- none | client_secret_post | client_secret_basic
   secret_hash                 text,              -- solo en clientes confidenciales
@@ -187,19 +187,19 @@ CREATE TABLE oauth_tokens (
   client_id     text NOT NULL REFERENCES oauth_clients ON DELETE CASCADE,
   user_id       uuid NOT NULL REFERENCES users ON DELETE CASCADE,
   scope         text NOT NULL,
-  expires_at    timestamptz NOT NULL,
+  expires_at    timestamptz NOT NULL,          -- access: 1 h; refresh: 90 días
   revoked_at    timestamptz,
   rotated_at    timestamptz,                     -- refresh ya usado: presentarlo otra vez revoca todo
   created_at    timestamptz NOT NULL DEFAULT now(),
-  last_used_at  timestamptz
+  last_used_at  timestamptz                    -- como mucho una vez por minuto
 );
 ```
 
 - `sql.ts` es la única puerta a la base: `query` (una sentencia con `$1…`), `exec`, `transaction` y `close`. En producción va sobre un `pg.Pool` (5 conexiones); en las pruebas, sobre PGlite.
 - Migraciones en `migrations.ts`: una lista de SQL que solo crece, registrada en `schema_migrations`, aplicada al arrancar en una transacción con `pg_advisory_xact_lock` (por si durante un despliegue arrancan dos contenedores). Si fallan, el servidor no arranca.
-- `pgcrypto` (para `crypt()` y `gen_salt()`) y el trigger `users_password_changed`, que borra las sesiones y los tokens personales de una cuenta cuando cambia su `password_hash` (los de OAuth se suman en el #12): restablecer una contraseña desde `psql` cierra todo lo abierto. La receta va en el README.
+- `pgcrypto` (para `crypt()` y `gen_salt()`) y el trigger `users_password_changed`, que borra las sesiones, los tokens personales y los códigos y tokens de OAuth de una cuenta cuando cambia su `password_hash`: restablecer una contraseña desde `psql` cierra todo lo abierto y desconecta sus apps. La receta va en el README.
 - Todas las consultas filtran por la lista de quien llama: lo de otra cuenta responde 404, igual que lo que no existe. Un id que no es un uuid no existe (404) sin llegar a Postgres. Los textos con el carácter NUL se rechazan (400).
-- Las sesiones caducadas, los códigos de OAuth vencidos y los tokens caducados se borran al arrancar y una vez al día.
+- Las sesiones caducadas, los códigos de OAuth que vencieron hace más de un día (un código usado que vuelve tiene que seguir revocando un tiempo) y los tokens de OAuth caducados (también los revocados y los ya rotados) se borran al arrancar y una vez al día. Los clientes de OAuth (`oauth_clients`) no se borran nunca: Claude reutiliza su `client_id`, y si desapareciera habría que quitar el conector y añadirlo otra vez; el registro tiene su límite por IP.
 
 ## API
 
@@ -221,21 +221,21 @@ Todo bajo `/api`, en JSON y con `Cache-Control: no-store`. Un cuerpo que no pasa
 | GET | `/api/tokens` | sí | tokens personales, del más nuevo al más antiguo: `{ tokens: [{ id, name, createdAt, lastUsedAt }] }` |
 | POST | `/api/tokens` | sí | `{ name }` (1–60) → 201 `{ id, name, createdAt, lastUsedAt, token }` (la única vez que se ve el token); 409 `too_many_tokens` si la cuenta ya tiene 20 |
 | DELETE | `/api/tokens/:id` | sí | revoca → 204; 404 si no existe (o es de otra cuenta) |
-| GET | `/api/connections` | sí | apps conectadas por OAuth: `{ connections: [{ clientId, clientName, connectedAt, lastUsedAt }] }` |
-| DELETE | `/api/connections/:clientId` | sí | revoca los tokens de ese cliente para la cuenta → 204 |
-| GET | `/api/oauth/client` | sí | `?client_id=` → `{ clientName }` para la pantalla «Conectar» |
-| POST | `/api/oauth/authorize` | sí | la decisión de «Conectar» con los parámetros de la petición → `{ redirectTo }` |
+| GET | `/api/connections` | sí | apps conectadas por OAuth, la más reciente primero: `{ connections: [{ clientId, clientName, connectedAt, lastUsedAt }] }` (ver «OAuth 2.1») |
+| DELETE | `/api/connections/:clientId` | sí | revoca los tokens de ese cliente para la cuenta → 204; 404 si no estaba conectado (o es de otra cuenta) |
+| GET | `/api/oauth/client` | sí | `?client_id=…&redirect_uri=…` → `{ clientName, redirectHost }` para la pantalla «Conectar»: el nombre que dio el cliente (`App sin nombre` si no registró uno) y el host al que va el código, como lo lee el parser de URL (el registro es abierto: cualquiera puede llamarse «Claude»); 404 si el cliente no existe, 400 `bad_request` si esa `redirect_uri` no es exactamente una de las suyas |
+| POST | `/api/oauth/authorize` | sí | `{ approve, query }`: la decisión de «Conectar» con la petición tal como llegó → `{ redirectTo }` (con `code`, o con `error`: `access_denied` al cancelar); 400 `bad_request` si la petición no vale antes de poder confiar en su `redirect_uri` |
 
 Fuera de `/api`:
 
 | Método | Ruta | Qué hace |
 |---|---|---|
 | POST | `/mcp` | servidor MCP (ver «MCP»); cualquier otro método → 405 `method_not_allowed` con `Allow: POST` |
-| GET | `/.well-known/oauth-protected-resource` (y `/…/mcp`) | metadatos del recurso protegido (RFC 9728) |
-| GET | `/.well-known/oauth-authorization-server` (y `/…/*`) | metadatos del servidor de autorización (RFC 8414) |
-| POST | `/oauth/register` | registro dinámico de clientes (RFC 7591) |
-| GET | `/oauth/authorize` | valida la petición y redirige a `/conectar` con los mismos parámetros (o devuelve el error) |
-| POST | `/oauth/token` | `authorization_code` y `refresh_token` (`application/x-www-form-urlencoded`) |
+| GET | `/.well-known/oauth-protected-resource` (y `/…/mcp`) | metadatos del recurso protegido (RFC 9728), con CORS abierto |
+| GET | `/.well-known/oauth-authorization-server` (y `/…/*`) | metadatos del servidor de autorización (RFC 8414), con CORS abierto |
+| POST | `/oauth/register` | registro dinámico de clientes (RFC 7591) → 201; 400 `invalid_redirect_uri` o `invalid_client_metadata`; 429 pasados 10 por IP y hora |
+| GET | `/oauth/authorize` | valida la petición y redirige (302) a `/conectar` con los mismos parámetros; si no vale, una página de error (400) o vuelta al cliente con `error` |
+| POST | `/oauth/token` | `authorization_code` y `refresh_token` (`application/x-www-form-urlencoded`), con `Cache-Control: no-store`; errores de RFC 6749 §5.2 |
 
 En producción, el servidor sirve también `dist/client`, con *fallback* a `index.html` para las rutas del cliente: `/`, `/entrar`, `/registro`, `/ajustes` y `/conectar`. Sin sesión solo se ven `/entrar` y `/registro`.
 
@@ -245,10 +245,10 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Orden de las comprobaciones:** host, método, credencial y límite; solo entonces la petición llega al SDK.
 - **Host:** la protección contra DNS rebinding del SDK solo admite el host de `APP_URL` y `localhost`; cualquier otro → 403.
 - **Método:** solo POST; cualquier otro → 405 `method_not_allowed` con `Allow: POST`.
-- **Credenciales**, en este orden: `x-api-key: cpat_…` (token personal) y `Authorization: Bearer …` (`cpat_…`, y `coa_…` de OAuth cuando llegue el #12). Si llegan las dos, gana `x-api-key`: los clientes MCP gestionan `Authorization` por su cuenta y pueden pisarla. La clase se distingue por el prefijo, así que cada una es una sola búsqueda por hash; lo que no tiene la forma de un token (prefijo y 43 caracteres base64url) no llega a la base.
-- **401** (`unauthorized`): sin credencial, con `WWW-Authenticate: Bearer resource_metadata="${APP_URL}/.well-known/oauth-protected-resource"`; con una credencial que no vale (inventada, revocada o mal formada), la misma cabecera con `error="invalid_token"` delante. Sin esa cabecera, Claude no descubre el OAuth.
-- **Último uso:** `last_used_at` de un token personal se escribe como mucho una vez por minuto, no en cada petición.
-- **Límite** por cuenta (`mcp/rateLimit.ts`): una cubeta con ráfaga de 60 que se rellena a 1 por segundo; pasado el límite → 429 `too_many_requests` con `Retry-After` (en memoria: la app corre en un solo contenedor). Además, por IP, 60 credenciales rechazadas en 10 minutos dejan de buscarse en la base durante 10 minutos (429); una petición sin credencial sigue recibiendo su 401.
+- **Credenciales**, en este orden: `x-api-key: cpat_…` (token personal) y `Authorization: Bearer …` (`cpat_…` o `coa_…`, el access token de OAuth). Si llegan las dos, gana `x-api-key`: los clientes MCP gestionan `Authorization` por su cuenta y pueden pisarla. La clase se distingue por el prefijo, así que cada una es una sola búsqueda por hash; lo que no tiene la forma de un token (prefijo y 43 caracteres base64url) no llega a la base.
+- **401** (`unauthorized`): sin credencial, con `WWW-Authenticate: Bearer resource_metadata="${APP_URL}/.well-known/oauth-protected-resource"`; con una credencial que no vale (inventada, revocada, caducada o mal formada; también un refresh token), la misma cabecera con `error="invalid_token"` delante. Sin esa cabecera, Claude no descubre el OAuth.
+- **Último uso:** `last_used_at` de un token personal o de un access token de OAuth se escribe como mucho una vez por minuto, no en cada petición. El del access token se anota también en el refresh token vivo de su conexión: los access duran una hora y se limpian, y «Apps conectadas» no pierde el último uso.
+- **Límite** por cuenta (`mcp/rateLimit.ts`): una cubeta con ráfaga de 60 que se rellena a 1 por segundo; pasado el límite → 429 `too_many_requests` con `Retry-After` (en memoria: la app corre en un solo contenedor). Además, por IP, tras 60 credenciales rechazadas en 10 minutos, las que se rechacen desde esa IP durante los 10 minutos siguientes reciben 429 en vez de 401. La credencial se resuelve siempre primero: una que vale entra aunque su IP esté bloqueada y no cuenta, porque las apps de Claude (web, escritorio y teléfono) salen por IP compartidas y un bloqueo dejaría fuera a todos los que hay detrás. Una petición sin credencial sigue recibiendo su 401.
 - **Sin suscripciones:** las herramientas no cambian nunca, así que el servidor anuncia `tools.listChanged: false` y rechaza cada `subscriptions/listen` del protocolo 2026 (`maxSubscriptions: 0`): no quedan flujos abiertos sin nada que enviar.
 - **Herramientas** (descripciones en español; `section` acepta el id o la etiqueta, sin importar mayúsculas, acentos ni plurales: «carne», «Meat»). Cada una responde con un texto para el modelo y los mismos datos en `structuredContent`; en la salida, `section` va con su etiqueta (Produce, Dairy, Carnes, Pasillos):
 
@@ -268,14 +268,15 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## OAuth 2.1 (para conectar Claude)
 
-- **Emisor:** `APP_URL` (`https://compras.carlosero.dev`). El recurso protegido es `${APP_URL}/mcp`; hay un único alcance: `mcp`.
-- **Metadatos** (RFC 8414 y RFC 9728), también en sus variantes con ruta (los clientes las prueban), con CORS abierto para `GET`.
-- **Registro dinámico** (RFC 7591): clientes públicos (`none`) y confidenciales (`client_secret_post` / `client_secret_basic`). `redirect_uris` en https, o en http solo para `localhost` y `127.0.0.1`. Como mucho 10 registros por IP y hora.
-- **Autorizar:** `GET /oauth/authorize` exige `response_type=code`, un `client_id` registrado, una `redirect_uri` idéntica a una registrada y `code_challenge` con `code_challenge_method=S256` (sin `plain`); acepta `state`, `scope` y `resource` (RFC 8707: tiene que ser el del MCP). Los errores anteriores a validar la redirección se muestran en una página de error; los posteriores vuelven al cliente con `error`. Si todo está bien, redirige a `/conectar` con los mismos parámetros.
+- **Emisor:** `APP_URL` (`https://compras.carlosero.dev`). El recurso protegido es `${APP_URL}/mcp`; hay un único alcance: `mcp`. Lo de los clientes va fuera de `/api` (`routes/oauth.ts` sobre `server/oauth/`); los datos, en `domain/oauth.ts`.
+- **Metadatos** (RFC 8414 y RFC 9728), también en sus variantes con ruta (los clientes las prueban), con CORS abierto para `GET` y `OPTIONS`. El servidor anuncia `authorization_response_iss_parameter_supported` (RFC 9207): cada vuelta al cliente lleva `iss`.
+- **Registro dinámico** (RFC 7591): clientes públicos (`none`) y confidenciales (`client_secret_post` / `client_secret_basic`; sin `token_endpoint_auth_method`, `client_secret_basic`, como dice el RFC). `redirect_uris` (1 a 10) en https, o en http solo para `localhost` y `127.0.0.1`, sin fragmento, sin usuario ni contraseña, y sin espacios, caracteres de control ni barras invertidas (se leen de una forma y el parser las entiende de otra: `https://evil.example\@good.example/`). Se guardan y se comparan como texto exacto. El `client_id` es un uuid; el secreto (`cocs_…`) se muestra solo en la respuesta 201. El nombre se guarda en una línea y con 100 caracteres como mucho. Como mucho 10 registros por IP y hora (429 con `Retry-After`). Los errores, `invalid_redirect_uri` o `invalid_client_metadata`.
+- **Autorizar:** `GET /oauth/authorize` exige `response_type=code`, un `client_id` registrado, una `redirect_uri` idéntica a una registrada y `code_challenge` con `code_challenge_method=S256` (sin `plain`); acepta `state` (hasta 1000 caracteres), `scope` (solo `mcp`; sin él, `mcp`) y `resource` (RFC 8707: tiene que ser `${APP_URL}/mcp`). Un parámetro repetido no vale. Los errores anteriores a validar la redirección (falta el cliente o no existe, falta la `redirect_uri` o no es una registrada) se muestran en una página de error en español, sin scripts; los posteriores vuelven al cliente con `error` (`invalid_request`, `unsupported_response_type`, `invalid_scope`, `invalid_target`), `state` e `iss`. Si todo está bien, redirige a `/conectar` con los mismos parámetros.
 - **Conectar** (`/conectar`, en la SPA): necesita sesión (si no, `/entrar?next=…`; `next` solo admite rutas propias). «Permitir» o «Cancelar» van por `POST /api/oauth/authorize`, que vuelve a validar todo, emite el código y responde `{ redirectTo }`; el cliente navega con `location.assign`, porque la CSP `form-action 'self'` bloquearía que un formulario redirija a otro origen.
-- **Token:** `authorization_code` verifica PKCE, `redirect_uri` y cliente; el código dura 60 s y vale una sola vez: si se presenta otra vez, se revoca todo lo emitido a ese cliente para esa cuenta. `refresh_token` rota en cada uso; presentar uno ya rotado revoca igual. Access: 1 hora; refresh: 90 días.
+- **Token** (`POST /oauth/token`, con CORS abierto como el registro: no usa cookies): el cliente se identifica con su `client_id` (públicos) o además con su secreto. A un cliente confidencial se le acepta el secreto por HTTP Basic o en el formulario, sea cual sea el método con el que se registró; a uno público se le ignora el secreto que mande (no tiene ninguno que probar: lo protege PKCE). `authorization_code` verifica PKCE, `redirect_uri` y cliente; el código dura 60 s y vale una sola vez: si se presenta otra vez, se revoca todo lo emitido a ese cliente para esa cuenta. `refresh_token` rota en cada uso; presentar uno ya rotado revoca igual (por eso los rotados se guardan hasta que caducan). Access: 1 hora; refresh: 90 días. Los errores, en el JSON de RFC 6749 §5.2 (`invalid_client` con 401; `invalid_grant`, `invalid_request`, `unsupported_grant_type`, `invalid_scope` e `invalid_target` con 400), y todo con `Cache-Control: no-store`.
 - **Credenciales:** 32 bytes aleatorios en base64url con prefijo (`coc_` código, `coa_` access, `cor_` refresh, `cocs_` secreto de cliente, `cpat_` token personal); en la base solo su SHA-256. No hace falta ningún secreto en el entorno.
-- **Desconectar** (Ajustes › Apps conectadas) revoca todos los tokens de ese cliente para la cuenta.
+- **Apps conectadas:** una por cliente con algún token vivo (sin revocar, sin rotar y sin caducar) de la cuenta. «Desde» es su token más antiguo aún guardado (los rotados cuentan: vienen del mismo «Permitir»), así que rotar no lo mueve; «último uso», el más reciente de sus tokens. **Desconectar** revoca todos los tokens de ese cliente para la cuenta y borra sus códigos sin usar.
+- **Revocar a la vez que se emite:** canjear un código y renovar con un refresh token bloquean primero la fila de la cuenta en `users` (`FOR SHARE`) y luego la del código o el token (`FOR UPDATE`); «Desconectar» bloquea la cuenta `FOR UPDATE` antes de revocar, y cambiar la contraseña la bloquea antes de que corra su trigger. Así una revocación espera a la renovación que está en curso (o al revés) y nunca deja vivo el par nuevo que esta inserta, cosa que en READ COMMITTED podría pasar bloqueando solo el token. Siempre en el mismo orden (cuenta, luego códigos o tokens), para que no haya interbloqueos.
 
 ## PWA y sin conexión
 
@@ -300,7 +301,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Contraseñas**: de 10 a 72 caracteres (72 bytes es el límite de bcrypt), bcrypt con coste 12 (`bcryptjs`, sin módulos nativos). Si el correo no tiene cuenta, se compara igual contra un hash de relleno, para que el tiempo de respuesta no delate qué correos existen.
 - **Sesión**: un token aleatorio de 32 bytes en la cookie `compras_session` (`HttpOnly`, `Secure` en producción, `SameSite=Lax`); en la base solo su SHA-256. Dura 30 días y se renueva sola (como mucho una vez al día) mientras se usa.
 - **Registro**: abierto salvo con `COMPRAS_SIGNUP=closed`. Como mucho 3 cuentas nuevas por IP y hora.
-- **Intentos**: en memoria, por IP (`CF-Connecting-IP` si existe; si no, la dirección del socket) y por cuenta: 5 fallos en 15 min bloquean esa IP 15 min y 10 fallos en 15 min bloquean esa cuenta 15 min. En `/mcp`, 60 credenciales rechazadas en 10 min bloquean esa IP 10 min. Responde 429 con `Retry-After`.
+- **Intentos**: en memoria, por IP (`CF-Connecting-IP` si existe; si no, la dirección del socket) y por cuenta: 5 fallos en 15 min bloquean esa IP 15 min y 10 fallos en 15 min bloquean esa cuenta 15 min. En `/mcp`, tras 60 credenciales rechazadas en 10 min desde una IP (también access tokens de OAuth), las que se rechacen desde ella durante 10 min reciben 429; una credencial válida entra siempre, porque las apps de Claude comparten IP. En `/oauth/register`, 10 registros por IP y hora. Responde 429 con `Retry-After`.
 - **CSRF**: bajo `/api`, los métodos que cambian datos exigen `Content-Type: application/json` y, si llega `Origin`, que su host coincida con `Host`. `/mcp` y `/oauth/*` no usan cookies (credenciales en cabecera o PKCE), así que esta regla no se les aplica.
 - **Cabeceras**: CSP `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow` y `robots.txt` con `Disallow: /`.
 - **HTTPS**: Cloudflare pone el certificado y llega al origen por HTTP. Si la cabecera `CF-Visitor` indica `http`, la app redirige (301) a `https`. HSTS solo cuando la petición llegó por https.
@@ -331,7 +332,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 ## Pruebas
 
 - **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos y esperas, descartes, 401, revisión y fusión con una nueva, «Deshacer», sección prevista y lo aprendido; la copia y la cola guardadas al cerrar y abrir; la sesión con la cuenta recordada; búsqueda de sugerencias).
-- **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP: el 401 sin credencial, con un token inventado y con uno revocado, el 403 de otro host, el 405, los dos 429 (por cuenta y por IP), el rechazo de `subscriptions/listen`, el aislamiento entre dos cuentas y cada herramienta (duplicados, sección por id o por etiqueta, nombres parciales, ambiguos o inexistentes, vaciar), con un cliente del SDK (`@modelcontextprotocol/client`) contra la app Hono; también `/api/tokens`, la cubeta del límite, `findItem` y `findSection`. Y el flujo OAuth completo.
+- **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP: el 401 sin credencial, con un token inventado y con uno revocado, el 403 de otro host, el 405, los dos 429 (por cuenta y por IP, que nunca frena una credencial válida), el rechazo de `subscriptions/listen`, el aislamiento entre dos cuentas y cada herramienta (duplicados, sección por id o por etiqueta, nombres parciales, ambiguos o inexistentes, vaciar), con un cliente del SDK (`@modelcontextprotocol/client`) contra la app Hono; también `/api/tokens`, la cubeta del límite, `findItem` y `findSection`. Y OAuth: los dos metadatos con sus variantes y CORS; el registro (público, confidencial, `redirect_uri` no permitida o engañosa, metadatos no admitidos, el límite por IP); cada error de authorize, con su página o su vuelta al cliente; el nombre y el host de «Conectar»; «Permitir» y «Cancelar» (sesión, CSRF, revalidación); el token (PKCE incorrecto, otra `redirect_uri`, otro cliente, código caducado, código reutilizado → revocación (también ya caducado), rotación del refresh y su reutilización → revocación, clientes confidenciales por Basic y por formulario, cada error de §5.2); el 401 en `/mcp` con un access token caducado, revocado o inventado; el cambio de contraseña, `/api/connections` (lista, último uso, desconectar), el orden de los bloqueos (cuenta antes que código o token), la limpieza, el aislamiento entre dos cuentas y el flujo completo: registro, sesión, «Permitir», token y `tools/list` con el cliente del SDK.
 - **Componentes** (Testing Library + jsdom): piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo) y la pantalla de la lista contra un servidor en memoria (`src/client/test/listServer.ts`).
 - **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. Incluye sin conexión (`context.setOffline`: los cambios esperan aunque se recargue y se envían al volver; mientras tanto no se mira el servidor, porque con el service worker al mando Chromium puede dejar salir una petición que da por fallida), lo que cambia fuera apareciendo solo, service worker, MCP, OAuth y axe. Que Chrome pueda instalarla se comprueba con DevTools (`Page.getInstallabilityErrors`) en un perfil propio y con el Chromium completo: en los contextos de siempre de Playwright Chrome no lo evalúa.
 - `npm run check` = tipos + lint + pruebas. Tiene que pasar antes de cada commit; la CI de GitHub ejecuta lo mismo en cada push a `main`.

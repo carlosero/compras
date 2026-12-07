@@ -439,23 +439,26 @@ describe('who can talk to /mcp', () => {
     expect(tools).toHaveLength(5)
   })
 
-  it('stops looking up the credentials of an IP after 60 refused in 10 minutes', async () => {
+  it('answers 429 to the refused credentials of an IP after 60 in 10 minutes, never to valid ones', async () => {
     const { app, ana, clock } = await setup()
     const from = (ip: string, token: string) =>
       post(app, { 'cf-connecting-ip': ip, 'x-api-key': token })
     const invented = `cpat_${'B'.repeat(43)}`
     for (let i = 0; i < 60; i++) expect((await from('203.0.113.7', invented)).status).toBe(401)
 
-    const blocked = await from('203.0.113.7', ana.token)
+    const blocked = await from('203.0.113.7', invented)
     expect(blocked.status).toBe(429)
     expect(blocked.headers.get('retry-after')).toBe('600')
     expect(await blocked.json()).toMatchObject({ code: 'too_many_requests' })
-    expect((await from('198.51.100.4', ana.token)).status).toBe(200)
-    // Without a credential there is nothing to look up: it still learns where the OAuth is.
+    // A valid token always gets in: Claude's apps share their IPs, and a block
+    // would lock out everyone behind one.
+    expect((await from('203.0.113.7', ana.token)).status).toBe(200)
+    expect((await from('198.51.100.4', invented)).status).toBe(401)
+    // Without a credential there is nothing to refuse: it still learns where the OAuth is.
     expect((await post(app, { 'cf-connecting-ip': '203.0.113.7' })).status).toBe(401)
 
     clock.now += 10 * 60_000
-    expect((await from('203.0.113.7', ana.token)).status).toBe(200)
+    expect((await from('203.0.113.7', invented)).status).toBe(401)
   })
 
   it('lets each account make 60 requests at once, then one per second', async () => {

@@ -98,6 +98,63 @@ export const MIGRATIONS: readonly string[] = [
      RETURN NEW;
    END;
    $$;`,
+
+  // 6 · OAuth 2.1, for connecting Claude: the clients that registered, the
+  // codes of «Permitir» (60 s, single use) and the access and refresh tokens.
+  // Only SHA-256 hashes of the credentials are kept. A used code and a rotated
+  // refresh token stay until they expire: presenting one again revokes the
+  // whole grant. Changing a password removes the account's codes and tokens.
+  `CREATE TABLE oauth_clients (
+     client_id                   text PRIMARY KEY,
+     client_name                 text CHECK (char_length(client_name) BETWEEN 1 AND 100),
+     redirect_uris               jsonb NOT NULL CHECK (jsonb_typeof(redirect_uris) = 'array'),
+     token_endpoint_auth_method  text NOT NULL
+                                 CHECK (token_endpoint_auth_method IN
+                                   ('none', 'client_secret_post', 'client_secret_basic')),
+     secret_hash                 text,
+     created_at                  timestamptz NOT NULL DEFAULT now(),
+     CHECK ((token_endpoint_auth_method = 'none') = (secret_hash IS NULL))
+   );
+
+   CREATE TABLE oauth_codes (
+     code_hash       text PRIMARY KEY,
+     client_id       text NOT NULL REFERENCES oauth_clients (client_id) ON DELETE CASCADE,
+     user_id         uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+     redirect_uri    text NOT NULL,
+     code_challenge  text NOT NULL,
+     scope           text NOT NULL,
+     resource        text,
+     expires_at      timestamptz NOT NULL,
+     used_at         timestamptz
+   );
+   CREATE INDEX oauth_codes_by_grant ON oauth_codes (user_id, client_id);
+   CREATE INDEX oauth_codes_by_expiry ON oauth_codes (expires_at);
+
+   CREATE TABLE oauth_tokens (
+     token_hash    text PRIMARY KEY,
+     kind          text NOT NULL CHECK (kind IN ('access', 'refresh')),
+     client_id     text NOT NULL REFERENCES oauth_clients (client_id) ON DELETE CASCADE,
+     user_id       uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+     scope         text NOT NULL,
+     expires_at    timestamptz NOT NULL,
+     revoked_at    timestamptz,
+     rotated_at    timestamptz CHECK (rotated_at IS NULL OR kind = 'refresh'),
+     created_at    timestamptz NOT NULL DEFAULT now(),
+     last_used_at  timestamptz
+   );
+   CREATE INDEX oauth_tokens_by_grant ON oauth_tokens (user_id, client_id);
+   CREATE INDEX oauth_tokens_by_expiry ON oauth_tokens (expires_at);
+
+   CREATE OR REPLACE FUNCTION on_password_changed() RETURNS trigger
+   LANGUAGE plpgsql AS $$
+   BEGIN
+     DELETE FROM sessions WHERE user_id = NEW.id;
+     DELETE FROM personal_tokens WHERE user_id = NEW.id;
+     DELETE FROM oauth_codes WHERE user_id = NEW.id;
+     DELETE FROM oauth_tokens WHERE user_id = NEW.id;
+     RETURN NEW;
+   END;
+   $$;`,
 ]
 
 // Any constant works: it only has to be the same in every copy of the app.

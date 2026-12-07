@@ -172,6 +172,30 @@ describe('session guard', () => {
   })
 })
 
+describe('«Conectar» without a session', () => {
+  it('logs in first and comes back with the whole request', async () => {
+    // «%25» and «+» must survive the round trip unchanged (decoded only once).
+    const query =
+      'response_type=code&client_id=cliente-1&redirect_uri=https%3A%2F%2Fclaude.example%2Fcb&state=a%2541+b%2Bc'
+    const { calls } = mockApi({
+      'GET /api/auth/session': () => jsonResponse(anonymous),
+      'POST /api/auth/login': () => jsonResponse(loggedIn),
+      'GET /api/oauth/client': () =>
+        jsonResponse({ clientName: 'Claude', redirectHost: 'claude.example' }),
+    })
+    const location = renderAt(`/conectar?${query}`)
+    await userEvent.type(await screen.findByLabelText('Correo'), EMAIL)
+    expect(location.history.at(-1)).toBe(`/entrar?next=${encodeURIComponent(`/conectar?${query}`)}`)
+    await userEvent.type(screen.getByLabelText('Contraseña'), 'mi-clave-larga{Enter}')
+    expect(
+      await screen.findByRole('heading', { name: '«Claude» quiere usar tu lista de compras' }),
+    ).toBeInTheDocument()
+    expect(location.history.at(-1)).toBe(`/conectar?${query}`)
+    expect(screen.getByText(new RegExp(`Entraste como ${EMAIL}`))).toBeInTheDocument()
+    expect(calls.map((c) => c.key)).toContain('GET /api/oauth/client')
+  })
+})
+
 describe('«Crear cuenta»', () => {
   it('is linked from «Entrar», keeping where to go back', async () => {
     mockApi({ 'GET /api/auth/session': () => jsonResponse(anonymous) })

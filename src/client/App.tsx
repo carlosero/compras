@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
-import { Redirect, Route, Switch, useLocation, useSearch } from 'wouter'
+import { Redirect, Route, Switch, useLocation } from 'wouter'
 import { setUnauthorizedHandler } from './api'
 import { useList } from './list/store'
+import { Connect } from './routes/Connect'
 import { List } from './routes/List'
 import { Login } from './routes/Login'
 import { LoginForm } from './routes/LoginForm'
@@ -13,6 +14,7 @@ import { Dialog } from './ui/Dialog'
 import { FullPageMessage } from './ui/FullPageMessage'
 import { Toaster } from './ui/Toaster'
 import { dismissToast } from './ui/toast'
+import { useRawSearch } from './useRawSearch'
 
 export function App() {
   const status = useSession((s) => s.status)
@@ -88,14 +90,14 @@ export function App() {
 /** Without a session every page goes to «Entrar», remembering where it was. */
 function ToLogin() {
   const [location] = useLocation()
-  const search = useSearch()
+  const search = useRawSearch()
   const here = `${location}${search ? `?${search}` : ''}`
   const target = location === '/' ? '/entrar' : `/entrar?next=${encodeURIComponent(here)}`
   return <Redirect to={target} replace />
 }
 
 function BackFromLogin() {
-  const search = useSearch()
+  const search = useRawSearch()
   return <Redirect to={safeReturnPath(new URLSearchParams(search).get('next'))} replace />
 }
 
@@ -107,6 +109,9 @@ function PrivateRoutes() {
       </Route>
       <Route path="/ajustes">
         <Settings />
+      </Route>
+      <Route path="/conectar">
+        <Connect />
       </Route>
       <Route>
         <FullPageMessage

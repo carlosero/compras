@@ -14,6 +14,7 @@ CLAUDE.local.md
 *.local.md
 .claude/settings.local.json
 .claude/local/
+.claude/worktrees/
 *.pem
 *.key
 

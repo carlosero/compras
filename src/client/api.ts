@@ -9,6 +9,12 @@ import type {
   UpdateItemBody,
   UpdateItemResponse,
 } from '../shared/item'
+import type {
+  AuthorizeDecisionBody,
+  AuthorizeDecisionResponse,
+  ConnectionsResponse,
+  OAuthClientResponse,
+} from '../shared/oauth'
 import type { ProductsResponse } from '../shared/products'
 import type { CreatedTokenResponse, TokensResponse } from '../shared/tokens'
 
@@ -145,4 +151,25 @@ export const tokensApi = {
   /** The answer carries the token itself: the only time it is seen. */
   create: (name: string) => request<CreatedTokenResponse>('POST', '/tokens', { name }),
   revoke: (id: string) => request<void>('DELETE', `/tokens/${id}`),
+}
+
+export const oauthApi = {
+  /**
+   * Who is asking and where the answer goes, for «Conectar»: 404 when the
+   * client is unknown, 400 when the redirect_uri is not one it registered.
+   */
+  client: (clientId: string, redirectUri: string) =>
+    request<OAuthClientResponse>(
+      'GET',
+      `/oauth/client?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri })}`,
+    ),
+  /** «Permitir» or «Cancelar»: where the browser goes next. */
+  authorize: (body: AuthorizeDecisionBody) =>
+    request<AuthorizeDecisionResponse>('POST', '/oauth/authorize', body),
+}
+
+export const connectionsApi = {
+  list: () => request<ConnectionsResponse>('GET', '/connections'),
+  disconnect: (clientId: string) =>
+    request<void>('DELETE', `/connections/${encodeURIComponent(clientId)}`),
 }

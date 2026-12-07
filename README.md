@@ -34,13 +34,13 @@ psql -n -U postgres compras
 
 (`-n` apaga el historial de `psql`, para que la contraseña no quede guardada en el servidor.)
 
-Poner una contraseña nueva (de 10 a 72 caracteres, como en la app; una comilla simple se escribe doble, `''`). Cierra todas las sesiones de esa cuenta y revoca sus tokens personales (lo hace un trigger de la base), así que lo que estuviera conectado con un token tendrá que usar uno nuevo:
+Poner una contraseña nueva (de 10 a 72 caracteres, como en la app; una comilla simple se escribe doble, `''`). Cierra todas las sesiones de esa cuenta y revoca sus tokens personales y las apps conectadas por OAuth (lo hace un trigger de la base), así que lo que estuviera conectado tendrá que usar un token nuevo o volver a conectarse:
 
 ```sql
 UPDATE users SET password_hash = crypt('la-contraseña-nueva', gen_salt('bf', 12)) WHERE email = 'persona@example.com';
 ```
 
-Borrar una cuenta, con su lista, sus sesiones, sus tokens personales y sus conexiones:
+Borrar una cuenta, con su lista, sus sesiones, sus tokens personales y sus apps conectadas:
 
 ```sql
 DELETE FROM users WHERE email = 'persona@example.com';

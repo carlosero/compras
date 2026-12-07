@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
+import type { ConnectionInfo } from '../../shared/oauth'
 import type { CreatedTokenResponse, PersonalTokenInfo } from '../../shared/tokens'
 import { type BeforeInstallPromptEvent, usePwa } from '../pwa/state'
 import { useSession } from '../session'
@@ -40,7 +41,10 @@ beforeEach(() => {
     status: 'authenticated',
     user: { id: 'cuenta-de-ana', email: 'ana@example.com' },
   })
-  mockApi({ 'GET /api/tokens': () => jsonResponse({ tokens: [] }) })
+  mockApi({
+    'GET /api/tokens': () => jsonResponse({ tokens: [] }),
+    'GET /api/connections': () => jsonResponse({ connections: [] }),
+  })
 })
 
 afterEach(() => {
@@ -114,7 +118,11 @@ function token(name: string, fields: Partial<PersonalTokenInfo> = {}): PersonalT
 }
 
 function withTokens(tokens: PersonalTokenInfo[], routes: Record<string, Handler> = {}) {
-  return mockApi({ 'GET /api/tokens': () => jsonResponse({ tokens }), ...routes })
+  return mockApi({
+    'GET /api/tokens': () => jsonResponse({ tokens }),
+    'GET /api/connections': () => jsonResponse({ connections: [] }),
+    ...routes,
+  })
 }
 
 describe('Ajustes › Conectar con Claude', () => {
@@ -258,6 +266,7 @@ describe('Ajustes › Tokens personales', () => {
   it('offers to try again when the tokens do not load', async () => {
     let fail = true
     mockApi({
+      'GET /api/connections': () => jsonResponse({ connections: [] }),
       'GET /api/tokens': () =>
         fail
           ? Promise.reject(new TypeError('Failed to fetch'))
@@ -269,5 +278,137 @@ describe('Ajustes › Tokens personales', () => {
     fail = false
     await user.click(within(tokens).getByRole('button', { name: 'Reintentar' }))
     expect(await within(tokens).findByText('Portátil')).toBeInTheDocument()
+  })
+})
+
+function connection(clientName: string, fields: Partial<ConnectionInfo> = {}): ConnectionInfo {
+  return {
+    clientId: `cliente-${clientName.toLowerCase().replace(/\W+/g, '-')}`,
+    clientName,
+    connectedAt: new Date().toISOString(),
+    lastUsedAt: null,
+    ...fields,
+  }
+}
+
+function withConnections(connections: ConnectionInfo[], routes: Record<string, Handler> = {}) {
+  return mockApi({
+    'GET /api/tokens': () => jsonResponse({ tokens: [] }),
+    'GET /api/connections': () => jsonResponse({ connections }),
+    ...routes,
+  })
+}
+
+describe('Ajustes › Apps conectadas', () => {
+  it('sits between «Conectar con Claude» and «Tokens personales»', () => {
+    setup()
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Cuenta',
+      'Instalar la app',
+      'Conectar con Claude',
+      'Apps conectadas',
+      'Tokens personales',
+    ])
+  })
+
+  it('lists each app with since when it is connected and its last use', async () => {
+    withConnections([
+      connection('Claude', { lastUsedAt: new Date(Date.now() - 3 * 60_000).toISOString() }),
+      connection('App sin nombre'),
+    ])
+    setup()
+    const apps = screen.getByRole('region', { name: 'Apps conectadas' })
+    const rows = within(
+      await within(apps).findByRole('list', { name: 'Tus apps conectadas' }),
+    ).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/^ClaudeDesde el \d+ \S+ · usada hace 3 minDesconectar$/),
+      expect.stringMatching(/^App sin nombreDesde el \d+ \S+ · sin usarDesconectar$/),
+    ])
+  })
+
+  it('says there are none yet and points to the steps', async () => {
+    setup()
+    const apps = screen.getByRole('region', { name: 'Apps conectadas' })
+    expect(
+      await within(apps).findByText(
+        'Ninguna todavía. Sigue los pasos de arriba para conectar Claude.',
+      ),
+    ).toBeInTheDocument()
+    expect(within(apps).queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('asks before disconnecting, and then the app goes', async () => {
+    const api = withConnections([connection('Claude'), connection('Otra app')], {
+      'DELETE /api/connections/:clientId': () => new Response(null, { status: 204 }),
+    })
+    const { user } = setup()
+    await user.click(await screen.findByRole('button', { name: 'Desconectar Claude' }))
+    const confirm = screen.getByRole('alertdialog', { name: '¿Desconectar «Claude»?' })
+    await user.click(within(confirm).getByRole('button', { name: 'Cancelar' }))
+    expect(api.calls.some((call) => call.key.startsWith('DELETE'))).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: 'Desconectar Claude' }))
+    await user.click(
+      within(screen.getByRole('alertdialog', { name: '¿Desconectar «Claude»?' })).getByRole(
+        'button',
+        { name: 'Desconectar' },
+      ),
+    )
+    expect(api.calls.at(-1)?.key).toBe('DELETE /api/connections/cliente-claude')
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Desconectar Claude' })).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: 'Desconectar Otra app' })).toBeInTheDocument()
+    expect(await screen.findByText('«Claude» desconectada')).toBeInTheDocument()
+  })
+
+  it('takes an app already gone as disconnected', async () => {
+    withConnections([connection('Claude')], {
+      'DELETE /api/connections/:clientId': () =>
+        jsonResponse({ error: 'No existe.', code: 'not_found' }, 404),
+    })
+    const { user } = setup()
+    await user.click(await screen.findByRole('button', { name: 'Desconectar Claude' }))
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Desconectar' }),
+    )
+    expect(await screen.findByText('«Claude» desconectada')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Desconectar Claude' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the app and says why when it cannot disconnect it', async () => {
+    withConnections([connection('Claude')], {
+      'DELETE /api/connections/:clientId': () => Promise.reject(new TypeError('Failed to fetch')),
+    })
+    const { user } = setup()
+    await user.click(await screen.findByRole('button', { name: 'Desconectar Claude' }))
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Desconectar' }),
+    )
+    expect(await screen.findByText('No hay conexión con el servidor.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Desconectar Claude' })).toBeInTheDocument()
+  })
+
+  it('offers to try again when the apps do not load', async () => {
+    let fail = true
+    mockApi({
+      'GET /api/tokens': () => jsonResponse({ tokens: [] }),
+      'GET /api/connections': () =>
+        fail
+          ? Promise.reject(new TypeError('Failed to fetch'))
+          : jsonResponse({ connections: [connection('Claude')] }),
+    })
+    const { user } = setup()
+    const apps = screen.getByRole('region', { name: 'Apps conectadas' })
+    expect(
+      await within(apps).findByText('No se pudieron cargar las apps conectadas.'),
+    ).toBeInTheDocument()
+    fail = false
+    await user.click(within(apps).getByRole('button', { name: 'Reintentar' }))
+    expect(await within(apps).findByText('Claude')).toBeInTheDocument()
+    expect(
+      within(apps).queryByText('No se pudieron cargar las apps conectadas.'),
+    ).not.toBeInTheDocument()
   })
 })
