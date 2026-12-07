@@ -24,6 +24,20 @@ docker build -t compras:local .
 docker run --rm -p 3200:3000 -e DATABASE_URL=postgres://compras:compras@host.docker.internal:5434/compras compras:local
 ```
 
+Para pasarle las pruebas de punta a punta a esa imagen: con `E2E_BASE_URL`, Playwright no arranca ningún servidor ni vacía la base, así que cada pasada necesita la base `compras_e2e` vacía y un contenedor recién arrancado (el límite de 3 cuentas nuevas por IP y hora vive en su memoria). `APP_URL` es la dirección de las pruebas: de ella salen el emisor de OAuth y el host al que atiende el MCP.
+
+```bash
+npm run e2e:reset   # vacía la base compras_e2e en el Postgres de compose.yaml
+docker build -t compras:local .
+docker run -d --rm --name compras-e2e -p 3200:3000 \
+  -e DATABASE_URL=postgres://compras:compras@host.docker.internal:5434/compras_e2e \
+  -e APP_URL=http://localhost:3200 \
+  compras:local
+until curl -sf http://localhost:3200/api/health > /dev/null; do sleep 1; done
+E2E_BASE_URL=http://localhost:3200 npm run e2e
+docker stop compras-e2e
+```
+
 ## Cambiar una contraseña o borrar una cuenta
 
 compras no envía correos: si alguien pierde su contraseña, el dueño le pone una nueva desde la base. En Coolify, abre la terminal de `compras-db` y entra con:
@@ -70,7 +84,8 @@ Las pruebas (`npm run check`) no necesitan Docker: usan PGlite, un Postgres en W
 | `npm run dev` | cliente (Vite, 5173) y servidor (3000) con recarga |
 | `npm run check` | tipos + lint + pruebas; obligatorio antes de cada commit |
 | `npm test` | pruebas con Vitest |
-| `npm run e2e` | Playwright contra el build de producción local |
+| `npm run e2e` | Playwright contra el build de producción local (o contra `E2E_BASE_URL`) |
+| `npm run e2e:reset` | vacía la base `compras_e2e` (`npm run e2e` lo hace solo; a mano, para probar la imagen Docker) |
 | `npm run build` | compila cliente y servidor en `dist/` |
 | `npm start` | sirve `dist/` en http://localhost:3000 |
 | `npm run format` | formatea con Biome |

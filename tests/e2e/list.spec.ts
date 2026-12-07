@@ -1,10 +1,14 @@
 import { expect, test } from '@playwright/test'
-import { login, serverList } from './helpers'
+import { clearList, login, serverList } from './helpers'
 
 test('la lista: añadir varios a sus secciones, marcar, editar, borrar y deshacer, quitar comprados y vaciar', async ({
   page,
 }) => {
-  await login(page, 'lista@compras.test')
+  // The shared account: a run can only create 3 (see ensureAccount), and the
+  // complete flow (flow.spec.ts) needs one of its own.
+  await login(page)
+  await clearList(page)
+  await page.reload()
   await expect(page.getByRole('heading', { name: 'Tu lista está vacía' })).toBeVisible()
 
   const add = page.getByLabel('Añadir a la lista')

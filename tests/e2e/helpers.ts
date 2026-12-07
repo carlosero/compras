@@ -30,20 +30,51 @@ export async function expectSignedIn(page: Page, email: string): Promise<void> {
   expect(session.user.email).toBe(email)
 }
 
+/** An item as GET /api/list gives it. */
+export interface ServerItem {
+  id: string
+  name: string
+  quantity: string
+  section: string
+  boughtAt: string | null
+}
+
+/** The items of the session's account, as the server has them (in order of arrival). */
+export async function serverItems(page: Page): Promise<ServerItem[]> {
+  const res = await page.request.get('/api/list')
+  expect(res.status()).toBe(200)
+  return ((await res.json()) as { items: ServerItem[] }).items
+}
+
 /**
  * The list as the server has it, written like its rows («Tortillas, 1 paquete»)
- * with the section. The screen shows each change at once and sends it after,
- * so a test waits for the server before reloading.
+ * with the section, and a ✓ on what is bought. The screen shows each change at
+ * once and sends it after, so a test waits for the server before reloading.
  */
 export async function serverList(page: Page): Promise<string[]> {
   const res = await page.request.get('/api/list')
   if (!res.ok()) return [`HTTP ${res.status()}`]
-  const { items } = (await res.json()) as {
-    items: { name: string; quantity: string; section: string }[]
-  }
+  const { items } = (await res.json()) as { items: ServerItem[] }
   return items.map(
-    (item) => `${item.name}${item.quantity ? `, ${item.quantity}` : ''} · ${item.section}`,
+    (item) =>
+      `${item.name}${item.quantity ? `, ${item.quantity}` : ''} · ${item.section}${item.boughtAt ? ' ✓' : ''}`,
   )
+}
+
+/** Empties the list of the session's account (the account may be shared with other tests). */
+export async function clearList(page: Page): Promise<void> {
+  const cleared = await page.request.post('/api/list/clear', { data: { scope: 'all' } })
+  expect(cleared.ok()).toBe(true)
+}
+
+/**
+ * The rows of the list on screen, as a screen reader names them («Aguacates, 2»),
+ * in the order of the store. What is bought only counts while «Comprado» is open.
+ */
+export function screenRows(page: Page): Promise<string[]> {
+  return page
+    .getByRole('checkbox')
+    .evaluateAll((boxes) => boxes.map((box) => box.getAttribute('aria-label') ?? ''))
 }
 
 /** «Salir», from the menu of the list. */

@@ -1,5 +1,6 @@
 // Drops and recreates the end-to-end database, so every run starts empty.
-// Run by Playwright's webServer command before the production build starts.
+// Run by Playwright's webServer command before the production build starts,
+// and by `npm run e2e:reset` before a run against a Docker container.
 import pg from 'pg'
 import { E2E_ADMIN_DATABASE_URL, E2E_DATABASE } from './constants'
 
