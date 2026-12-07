@@ -155,6 +155,7 @@ export function AddForm({ onAdd, products, items, inputRef }: AddFormProps) {
           >
             <span className={styles.dot} aria-hidden="true" />
             <span className={styles.optionName}>{option.name}</span>
+            {/* What it reads is in its name, word for word (WCAG 2.5.3). */}{' '}
             <span className={option.onList ? styles.onList : styles.optionSection}>
               {option.onList ? 'en la lista' : sectionLabel(option.section)}
             </span>

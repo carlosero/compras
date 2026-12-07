@@ -165,9 +165,16 @@ export function PersonalTokens() {
         Tokens personales
       </h2>
       <div className={styles.card}>
+        {tokens === null && !failed ? (
+          <div className={styles.line} role="status">
+            <span className={styles.text}>Cargando…</span>
+          </div>
+        ) : null}
         {failed ? (
           <div className={styles.line}>
-            <span className={styles.grow}>No se pudieron cargar los tokens.</span>
+            <span className={styles.grow} role="alert">
+              No se pudieron cargar los tokens.
+            </span>
             <button type="button" className={styles.action} onClick={() => void load()}>
               Reintentar
             </button>

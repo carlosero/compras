@@ -1,10 +1,11 @@
 /* The list screen, after docs/boceto.html (screen 1). */
 
+/* About 640px wide at most, and clear of the notch and the home indicator. */
 .page {
-  max-width: var(--content-width);
+  max-width: calc(var(--content-width) + env(safe-area-inset-left) + env(safe-area-inset-right));
   margin: 0 auto;
-  padding: calc(var(--space-2) + env(safe-area-inset-top)) 0
-    calc(96px + env(safe-area-inset-bottom));
+  padding: calc(var(--space-2) + env(safe-area-inset-top)) env(safe-area-inset-right)
+    calc(96px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
 }
 
 .appbar {
@@ -159,6 +160,11 @@
 .option:hover,
 .option[aria-selected="true"] {
   background: var(--surface-2);
+}
+
+/* The one chosen with the arrows: the focus stays in the field, so it shows here. */
+.option[aria-selected="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .optionName {
@@ -485,6 +491,54 @@
 
 .deleteButton {
   margin-right: auto;
+}
+
+/* «Atajos de teclado» */
+
+.shortcuts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.shortcut {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+  border-top: 1px solid var(--line);
+}
+
+.shortcut:first-child {
+  border-top: 0;
+}
+
+.shortcut dd {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: reduce) {

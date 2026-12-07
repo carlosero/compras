@@ -7,8 +7,17 @@
   box-shadow: var(--shadow-pop);
   width: calc(100% - 2 * var(--space-6));
   max-width: 26rem;
-  max-height: calc(100dvh - 2 * var(--space-5));
+  max-height: calc(var(--visible-height, 100dvh) - 2 * var(--space-5));
   overflow: auto;
+}
+
+/*
+ * Centered in the part of the screen in sight: with a phone's keyboard open,
+ * above it (the variables come from ui/viewport.ts).
+ */
+.dialog:modal {
+  top: var(--visible-top, 0px);
+  bottom: var(--keyboard-inset, 0px);
 }
 
 .dialog::backdrop {
@@ -56,18 +65,27 @@
   display: none;
 }
 
-/* A bottom sheet on phones; a centered dialog on wider screens. */
+/*
+ * A bottom sheet on phones; a centered dialog on wider screens. With the
+ * keyboard open the sheet sits on top of it, and the safe area is then under
+ * the keyboard.
+ */
 @media (max-width: 599px) {
   .sheet {
     width: 100%;
     max-width: none;
     margin: auto 0 0;
     border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
-    max-height: calc(100dvh - var(--space-7));
+    max-height: calc(var(--visible-height, 100dvh) - var(--space-7));
   }
 
   .sheet .panel {
-    padding: 10px var(--space-5) calc(30px + env(safe-area-inset-bottom));
+    padding: 10px calc(var(--space-5) + env(safe-area-inset-right))
+      calc(30px + env(safe-area-inset-bottom)) calc(var(--space-5) + env(safe-area-inset-left));
+  }
+
+  :root[data-keyboard] .sheet .panel {
+    padding-bottom: var(--space-4);
   }
 
   .sheet .grabber {

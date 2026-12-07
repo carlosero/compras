@@ -87,6 +87,14 @@ Mover un artículo de sección le enseña a la lista: la próxima vez irá direc
 - **Menú ⋯** de arriba: «Vaciar la lista» (con confirmación: borra pendientes y comprados), «Ajustes» y «Salir».
 - **Lista vacía:** invita a añadir lo primero y recuerda que también puedes pedírselo a Claude.
 - Un aviso discreto bajo la cabecera cuando hace falta: «Sin conexión», «Sin conexión · 3 cambios por enviar», «Enviando…», «Nueva versión · Actualizar».
+- **Con el teclado** (en el ordenador): `/` o `N` lleva a «Añadir…»; las flechas arriba y abajo recorren la lista; Espacio marca o desmarca; `E` abre la ficha; Supr (o ⌫) borra, con «Deshacer»; `?` muestra los atajos (también en el menú ⋯ cuando hay ratón o trackpad). Ninguna tecla suelta actúa mientras escribes en un campo, con un diálogo o un menú abierto, ni con Ctrl, Cmd o Alt.
+
+### En todas las pantallas
+
+- Pensadas para una mano: objetivos táctiles de al menos 44 px, márgenes que respetan la muesca y la barra de inicio del iPhone, y campos con texto de 16 px o más (iOS no hace zoom al escribir). La ficha y los diálogos quedan por encima del teclado del teléfono.
+- En el ordenador la lista no pasa de unos 640 px de ancho y la ficha es un diálogo centrado.
+- Claro u oscuro según el sistema, con la barra del navegador a juego. Contraste AA en los dos.
+- Accesible: casillas y encabezados con su nombre, foco siempre visible, y un lector de pantalla oye lo que pasa al añadir, marcar y deshacer. Si el sistema pide menos movimiento, no hay animaciones.
 
 ### Ajustes (`/ajustes`)
 

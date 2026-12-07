@@ -11,7 +11,7 @@ import { type Handler, mockApi } from '../test/fetch'
 import { fakeListServer } from '../test/listServer'
 import { Toaster } from '../ui/Toaster'
 import { dismissToast } from '../ui/toast'
-import { List } from './List'
+import { List, restoredMessage } from './List'
 
 const T0 = Date.UTC(2026, 11, 5, 12)
 const BOUGHT_AT = new Date(T0 + 60_000).toISOString()
@@ -55,6 +55,9 @@ const names = (container: HTMLElement = document.body) =>
   within(container)
     .queryAllByRole('checkbox')
     .map((row) => row.getAttribute('aria-label'))
+
+/** What a screen reader hears from the list: the polite live region. */
+const live = () => document.querySelector<HTMLElement>('p[aria-live="polite"]')
 
 const section = (heading: string) =>
   screen.getByRole('heading', { name: heading }).closest('section') as HTMLElement
@@ -416,9 +419,149 @@ describe('the list screen', () => {
       'GET /api/list': (init, url) =>
         online ? (fake.routes['GET /api/list'] as Handler)(init, url) : offline(init, url),
     }))
-    expect(await screen.findByText('No se pudo cargar la lista.')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo cargar la lista.')
     online = true
     await user.click(screen.getByRole('button', { name: 'Reintentar' }))
     expect(await screen.findByRole('checkbox', { name: 'Leche' })).toBeInTheDocument()
+  })
+})
+
+describe('the keyboard', () => {
+  it('goes to «Añadir…» with «/» or «n», and a letter typed there is only text', async () => {
+    const { user } = setup([item('a', 'Leche')])
+    await screen.findByRole('checkbox', { name: 'Leche' })
+    const field = screen.getByLabelText('Añadir a la lista')
+
+    await user.keyboard('/')
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue('')
+    // Typing: no shortcut acts.
+    await user.keyboard('ne?/ x{Backspace}{Delete}{ArrowUp}')
+    expect(field).toHaveValue('ne?/ ')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(names()).toEqual(['Leche'])
+
+    field.blur()
+    await user.keyboard('n')
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue('ne?/ ')
+  })
+
+  it('moves through the list with the arrows and marks with Space', async () => {
+    const { user } = setup([item('a', 'Leche'), item('b', 'Pan'), item('c', 'Café')])
+    await screen.findByRole('checkbox', { name: 'Leche' })
+
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('checkbox', { name: 'Leche' })).toHaveFocus()
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}')
+    // The last one stays: no going round.
+    expect(screen.getByRole('checkbox', { name: 'Café' })).toHaveFocus()
+    await user.keyboard('{ArrowUp}')
+    expect(screen.getByRole('checkbox', { name: 'Pan' })).toHaveFocus()
+
+    await user.keyboard(' ')
+    expect(names()).toEqual(['Leche', 'Café'])
+    expect(screen.getByRole('checkbox', { name: 'Café' })).toHaveFocus()
+
+    // From the «⋯» of a row too; from the page itself, up goes to the last one.
+    screen.getByRole('button', { name: 'Editar Leche' }).focus()
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('checkbox', { name: 'Café' })).toHaveFocus()
+    screen.getByRole('checkbox', { name: 'Café' }).blur()
+    await user.keyboard('{ArrowUp}')
+    expect(screen.getByRole('checkbox', { name: 'Café' })).toHaveFocus()
+  })
+
+  it('opens the sheet with «e», and no shortcut acts while it is open', async () => {
+    const { user } = setup([item('a', 'Leche'), item('b', 'Pan')])
+    ;(await screen.findByRole('checkbox', { name: 'Pan' })).focus()
+    await user.keyboard('e')
+    const sheet = screen.getByRole('dialog', { name: 'Editar Pan' })
+
+    sheet.focus()
+    await user.keyboard('{Delete}?/')
+    expect(names()).toEqual(['Leche', 'Pan'])
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getByLabelText('Añadir a la lista')).not.toHaveFocus()
+  })
+
+  it('deletes with Supr; «Deshacer» brings it back, focused, and says so', async () => {
+    const { server, user } = setup([item('a', 'Leche'), item('b', 'Pan'), item('c', 'Café')])
+    ;(await screen.findByRole('checkbox', { name: 'Pan' })).focus()
+    await user.keyboard('{Delete}')
+    expect(names()).toEqual(['Leche', 'Café'])
+    expect(screen.getByText('Borrado')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Café' })).toHaveFocus()
+    await vi.waitFor(() => expect(server.state.items).toHaveLength(2))
+
+    // ⌫ does the same (Mac keyboards have no Supr).
+    await user.keyboard('{Backspace}')
+    expect(names()).toEqual(['Leche'])
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    expect(names()).toEqual(['Leche', 'Café'])
+    expect(screen.getByRole('checkbox', { name: 'Café' })).toHaveFocus()
+    expect(live()).toHaveTextContent('Café vuelve a la lista')
+  })
+
+  it('never acts with Ctrl, Cmd or Alt', async () => {
+    const { user } = setup([item('a', 'Leche')])
+    ;(await screen.findByRole('checkbox', { name: 'Leche' })).focus()
+    await user.keyboard('{Control>}e{/Control}{Meta>}{Delete}{/Meta}{Alt>}n{/Alt}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(names()).toEqual(['Leche'])
+    expect(screen.getByRole('checkbox', { name: 'Leche' })).toHaveFocus()
+  })
+
+  it('shows the shortcuts with «?»', async () => {
+    const { user } = setup([item('a', 'Leche')])
+    await screen.findByRole('checkbox', { name: 'Leche' })
+    await user.keyboard('?')
+    const help = screen.getByRole('dialog', { name: 'Atajos de teclado' })
+    expect(within(help).getByText('Abrir la ficha')).toBeInTheDocument()
+    expect(within(help).getByText('Suprimir o retroceso')).toBeInTheDocument()
+    await user.click(within(help).getByRole('button', { name: 'Entendido' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // A phone has no keyboard to speak of: the menu leaves them out.
+    await user.click(screen.getByRole('button', { name: 'Menú' }))
+    expect(screen.queryByRole('menuitem', { name: 'Atajos de teclado' })).not.toBeInTheDocument()
+  })
+
+  it('offers the shortcuts in the menu when there is a mouse or a trackpad', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(any-pointer: fine)' }))
+    const { user } = setup([item('a', 'Leche')])
+    await screen.findByRole('checkbox', { name: 'Leche' })
+    await user.click(screen.getByRole('button', { name: 'Menú' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Atajos de teclado' }))
+    expect(screen.getByRole('dialog', { name: 'Atajos de teclado' })).toBeInTheDocument()
+  })
+})
+
+describe('the announcements', () => {
+  it('says what was added, marked and brought back', async () => {
+    const { user } = setup([item('a', 'Leche', { boughtAt: BOUGHT_AT }), item('b', 'Pan')])
+    const field = await screen.findByLabelText('Añadir a la lista')
+    expect(live()).toHaveAttribute('aria-live', 'polite')
+
+    await user.type(field, '2 aguacates{Enter}')
+    expect(live()).toHaveTextContent('Añadido a Produce: Aguacates')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Pan' }))
+    expect(live()).toHaveTextContent('Pan: comprado')
+    await user.click(screen.getByRole('checkbox', { name: 'Aguacates, 2' }))
+    await user.click(screen.getByRole('button', { name: 'Comprado · 3' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Aguacates, 2' }))
+    expect(live()).toHaveTextContent('Aguacates: pendiente')
+
+    await user.click(screen.getByRole('button', { name: 'Quitar comprados' }))
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    expect(live()).toHaveTextContent('2 vuelven a la lista')
+  })
+
+  it('words what comes back', () => {
+    expect(restoredMessage([])).toBe('')
+    expect(restoredMessage([{ name: 'Leche' }])).toBe('Leche vuelve a la lista')
+    expect(restoredMessage([{ name: 'Leche' }, { name: 'Pan' }])).toBe('2 vuelven a la lista')
   })
 })

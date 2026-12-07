@@ -8,6 +8,8 @@ import { ItemRow, sectionColor } from '../list/ItemRow'
 import { ItemSheet, type SaveResult } from '../list/ItemSheet'
 import styles from '../list/List.module.css'
 import { type AddFeedback, groupList } from '../list/ops'
+import { ShortcutsHelp } from '../list/ShortcutsHelp'
+import { type Shortcut, useShortcuts } from '../list/shortcuts'
 import { useList } from '../list/store'
 import { keepInSync } from '../list/sync'
 import { usePwa } from '../pwa/state'
@@ -22,9 +24,18 @@ import { useDocumentTitle } from '../useDocumentTitle'
 /** How long a row stays highlighted after adding or moving it. */
 const FLASH_MS = 1_300
 
-/** «Deshacer»: brings back what was just removed, as it was and where it was. */
-function undo(items: Item[]): ToastAction {
-  return { label: 'Deshacer', onAction: () => useList.getState().restore(items) }
+/** What a screen reader hears after «Deshacer». */
+export function restoredMessage(items: readonly Pick<Item, 'name'>[]): string {
+  const [first] = items
+  if (!first) return ''
+  return items.length === 1
+    ? `${first.name} vuelve a la lista`
+    : `${items.length} vuelven a la lista`
+}
+
+/** Whether a mouse or a trackpad is at hand: then the menu offers the shortcuts. */
+function finePointer(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(any-pointer: fine)').matches
 }
 
 /** What to tell after adding: quietly when all is new, in a toast when something was there. */
@@ -66,10 +77,12 @@ export function List() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [boughtOpen, setBoughtOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
   const [flashIds, setFlashIds] = useState<ReadonlySet<string>>(new Set())
   const [announcement, setAnnouncement] = useState('')
 
   const listRef = useRef<HTMLDivElement>(null)
+  const addRef = useRef<HTMLInputElement>(null)
   const boughtToggleRef = useRef<HTMLButtonElement>(null)
   // The row to focus after the next render: the one that was toggled or
   // removed leaves its place, and the keyboard must not lose its spot.
@@ -116,14 +129,36 @@ export function List() {
     flashTimer.current = setTimeout(() => setFlashIds(new Set()), FLASH_MS)
   }, [])
 
+  /** The rows on screen, in order. */
+  const rowsOnScreen = useCallback(
+    () => [...(listRef.current?.querySelectorAll<HTMLElement>('[data-item-id]') ?? [])],
+    [],
+  )
+
   /** The row after this one on screen, or the one before. */
-  const neighborOf = useCallback((id: string): string | null => {
-    const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-item-id]') ?? []
-    const ids = [...rows].map((row) => row.dataset.itemId ?? '')
-    const index = ids.indexOf(id)
-    if (index < 0) return null
-    return ids[index + 1] ?? ids[index - 1] ?? null
-  }, [])
+  const neighborOf = useCallback(
+    (id: string): string | null => {
+      const ids = rowsOnScreen().map((row) => row.dataset.itemId ?? '')
+      const index = ids.indexOf(id)
+      if (index < 0) return null
+      return ids[index + 1] ?? ids[index - 1] ?? null
+    },
+    [rowsOnScreen],
+  )
+
+  /** «Deshacer»: brings back what was just removed, as it was and where it was. */
+  const undo = useCallback(
+    (removed: Item[]): ToastAction => ({
+      label: 'Deshacer',
+      onAction: () => {
+        // The toast and its button go away: the focus goes to what came back.
+        focusAfter.current = removed[0]?.id ?? null
+        useList.getState().restore(removed)
+        announce(restoredMessage(removed))
+      },
+    }),
+    [announce],
+  )
 
   const handleAdd = useCallback(
     (input: string | ParsedEntry[]) => {
@@ -167,8 +202,43 @@ export function List() {
       const removed = useList.getState().remove(item.id)
       if (removed) showToast('Borrado', undo([removed]))
     },
-    [neighborOf],
+    [neighborOf, undo],
   )
+
+  // The keyboard on a computer: see list/shortcuts.ts and «Atajos de teclado».
+  useShortcuts((shortcut: Shortcut): boolean => {
+    if (shortcut === 'help') {
+      setHelpOpen(true)
+      return true
+    }
+    if (shortcut === 'add') {
+      if (!addRef.current) return false
+      addRef.current.focus()
+      return true
+    }
+    const onScreen = rowsOnScreen()
+    const focused = document.activeElement
+    const current = onScreen.find((row) => row.contains(focused))
+    if (shortcut === 'next' || shortcut === 'previous') {
+      const index = current ? onScreen.indexOf(current) : -1
+      // From nowhere (the page itself), the arrows go to the first or the last row.
+      if (!current && focused && focused !== document.body) return false
+      const next =
+        index < 0
+          ? shortcut === 'next'
+            ? onScreen[0]
+            : onScreen.at(-1)
+          : onScreen[shortcut === 'next' ? index + 1 : index - 1]
+      if (!next) return Boolean(current)
+      next.querySelector<HTMLElement>('[role="checkbox"]')?.focus()
+      return true
+    }
+    const item = current ? items.find((other) => other.id === current.dataset.itemId) : undefined
+    if (!item) return false
+    if (shortcut === 'edit') handleEdit(item)
+    else handleDelete(item)
+    return true
+  })
 
   function clearBought() {
     const removed = useList.getState().clear('bought')
@@ -211,6 +281,9 @@ export function List() {
               disabled: items.length === 0,
               onSelect: () => setConfirming(true),
             },
+            ...(finePointer()
+              ? [{ label: 'Atajos de teclado', onSelect: () => setHelpOpen(true) }]
+              : []),
             { label: 'Ajustes', onSelect: () => navigate('/ajustes') },
             { label: 'Salir', onSelect: () => void logout() },
           ]}
@@ -239,12 +312,14 @@ export function List() {
         ) : null}
       </div>
 
-      {ready ? <AddForm onAdd={handleAdd} products={products} items={items} /> : null}
+      {ready ? (
+        <AddForm onAdd={handleAdd} products={products} items={items} inputRef={addRef} />
+      ) : null}
 
       <div ref={listRef}>
         {status === 'error' ? (
           <div className={styles.state}>
-            <p>No se pudo cargar la lista.</p>
+            <p role="alert">No se pudo cargar la lista.</p>
             <Button variant="primary" onClick={() => useList.getState().retry()}>
               Reintentar
             </Button>
@@ -329,6 +404,8 @@ export function List() {
         onSave={handleSave}
         onDelete={handleDelete}
       />
+
+      <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       <Dialog
         open={confirming}
