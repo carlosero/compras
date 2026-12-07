@@ -1,4 +1,4 @@
-import type { MiddlewareHandler } from 'hono'
+import type { Context, MiddlewareHandler } from 'hono'
 
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -21,7 +21,21 @@ export function securityHeaders(): MiddlewareHandler {
     c.header('Referrer-Policy', 'no-referrer')
     c.header('X-Frame-Options', 'DENY')
     c.header('X-Robots-Tag', 'noindex, nofollow')
+    untouchedHtml(c)
   }
+}
+
+/**
+ * Pages leave exactly as they are: with `no-transform`, Cloudflare adds
+ * nothing to them (its analytics beacon, which the CSP would block with an
+ * error in the console). Only HTML: on the rest it would also stop
+ * Cloudflare's compression, and the server does not compress.
+ */
+function untouchedHtml(c: Context): void {
+  if (!/^text\/html\b/i.test(c.res.headers.get('Content-Type') ?? '')) return
+  const cacheControl = c.res.headers.get('Cache-Control')
+  if (cacheControl && /\bno-transform\b/i.test(cacheControl)) return
+  c.header('Cache-Control', cacheControl ? `${cacheControl}, no-transform` : 'no-transform')
 }
 
 export const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n'

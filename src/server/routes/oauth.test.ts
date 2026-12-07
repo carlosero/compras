@@ -363,6 +363,7 @@ describe('GET /oauth/authorize', () => {
       expect(res.headers.get('location'), name).toBeNull()
       expect(res.headers.get('content-type'), name).toContain('text/html')
       expect(res.headers.get('content-security-policy'), name).toContain("default-src 'self'")
+      expect(res.headers.get('cache-control'), name).toContain('no-transform')
       const html = await res.text()
       expect(html, name).toContain('No se pudo conectar')
       expect(html, name).not.toContain('<script')

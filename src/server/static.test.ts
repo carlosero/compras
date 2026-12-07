@@ -23,15 +23,16 @@ describe('the built client', () => {
       const res = await app.request(path)
       expect(res.status).toBe(200)
       expect(res.headers.get('content-type')).toContain('text/html')
-      expect(res.headers.get('cache-control')).toBe('no-cache')
+      // no-transform: nothing on the way (Cloudflare's analytics beacon) is added to the page.
+      expect(res.headers.get('cache-control')).toBe('no-cache, no-transform')
       expect(await res.text()).toContain('<title>Compras</title>')
     },
   )
 
-  it('serves hashed assets with a long cache', async () => {
+  it('serves hashed assets with a long cache, which Cloudflare may still compress', async () => {
     const res = await app.request('/assets/app-1234.js')
     expect(res.status).toBe(200)
-    expect(res.headers.get('cache-control')).toContain('immutable')
+    expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
   })
 
   it('serves other files, revalidated every time', async () => {
