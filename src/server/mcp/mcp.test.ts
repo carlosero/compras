@@ -142,7 +142,7 @@ describe('the MCP, with a client of the SDK', () => {
         section: 'Produce',
         outcome: 'added',
       }),
-      expect.objectContaining({ name: 'Huevos', section: 'Dairy', bought: false }),
+      expect.objectContaining({ name: 'Huevos', section: 'Dairy' }),
       expect.objectContaining({ name: 'Café', section: 'Pasillos' }),
       expect.objectContaining({ name: 'Pechuga de pollo', section: 'Carnes' }),
     ])
@@ -157,7 +157,7 @@ describe('the MCP, with a client of the SDK', () => {
     ])
   })
 
-  it('does not repeat what is there: new quantity, or back to pending', async () => {
+  it('does not repeat what is there, and adds again what was bought without saying so', async () => {
     const { app, ana } = await setup()
     const { call } = await connect(app, { 'x-api-key': ana.token })
     await call('add_items', { items: [{ name: 'Leche' }, { name: 'Pan' }] })
@@ -169,11 +169,19 @@ describe('the MCP, with a client of the SDK', () => {
     expect(text(again)).toBe(
       [
         'Ya estaba; cantidad actualizada: Leche · 2 (Dairy)',
-        'Estaba comprado; vuelve a pendiente: Pan (Pasillos)',
+        'Añadido: Pan (Pasillos)',
         'Ya estaba en la lista: Leche · 2 (Dairy)',
       ].join('\n'),
     )
-    expect((await ana.list()).items).toHaveLength(2)
+    expect(again.structuredContent?.results).toEqual([
+      expect.objectContaining({ name: 'Leche', outcome: 'updated' }),
+      expect.objectContaining({ name: 'Pan', outcome: 'added' }),
+      expect.objectContaining({ name: 'Leche', outcome: 'unchanged' }),
+    ])
+    expect(JSON.stringify(again.structuredContent)).not.toContain('bought')
+    const list = await ana.list()
+    expect(list.items).toHaveLength(2)
+    expect(list.items.every((item) => item.boughtAt === null)).toBe(true)
   })
 
   it('takes the section by id or by label, and refuses one that does not exist', async () => {

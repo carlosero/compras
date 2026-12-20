@@ -112,13 +112,14 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 
 | Herramienta | Qué hace | Ejemplo |
 |---|---|---|
-| `list_items` | lo que hay en la lista: pendiente (por defecto), comprado o todo; entera o de una sección | «¿qué me falta?», «¿qué falta de Dairy?» |
+| `list_items` | lo que hay en la lista: solo lo pendiente (por defecto); lo comprado o todo, solo si lo preguntas; entera o de una sección | «¿qué me falta?», «¿qué falta de Dairy?» |
 | `add_items` | añade uno o varios, con cantidad y sección opcionales (si no, la automática) | «añade huevos, café y 2 aguacates» |
 | `mark_bought` | marca como comprados, o los devuelve a pendientes | «ya compré la leche y el pan» |
 | `remove_items` | quita artículos concretos | «quita el cilantro» |
 | `clear_list` | quita lo comprado o vacía la lista entera | «limpia lo comprado», «vacía la lista» |
 
 - Claude se refiere a los artículos por su nombre (sin importar mayúsculas, acentos ni plurales). Basta con parte del nombre si solo un artículo la tiene («cilantro» para «Cilantro fresco»). Si un nombre no está o es ambiguo, la herramienta no cambia nada de eso y lo dice, con los candidatos.
+- Claude no menciona lo comprado si no le preguntas por ello: al añadir algo que estaba comprado, vuelve a pendiente y la respuesta solo dice que se añadió.
 - Lo que hace Claude aparece solo en la app abierta en unos segundos.
 - Se conecta con OAuth desde Claude en la web, el escritorio y el teléfono (conector personalizado), o con un token personal desde Claude Code.
 

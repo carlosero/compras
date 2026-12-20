@@ -31,7 +31,7 @@ export const MCP_INSTRUCTIONS = [
   '',
   'Al añadir, no indiques la sección: la lista la elige sola y aprende de las correcciones de la persona. Indícala solo si la persona la dice. Escribe el nombre sin la cantidad, y la cantidad aparte («2», «1 kg», «una docena»).',
   'Para marcar, desmarcar o quitar, nombra los artículos como están en la lista (no importan mayúsculas, acentos ni plurales). Si un nombre no está o coincide con varios, ese no se toca y la respuesta lo dice: pregunta cuál es o usa el nombre exacto.',
-  '«¿Qué me falta?» es list_items (por defecto, lo pendiente). Vaciar la lista entera no se puede deshacer: hazlo solo si la persona lo pide.',
+  '«¿Qué me falta?» es list_items (por defecto, lo pendiente). No consultes ni menciones lo comprado si la persona no pregunta por ello. Vaciar la lista entera no se puede deshacer: hazlo solo si la persona lo pide.',
 ].join('\n')
 
 export interface ToolDeps {
@@ -149,10 +149,20 @@ function line(item: Item): string {
   return `- ${itemText(item)}`
 }
 
-const ADDED: Record<AddOutcome, string> = {
+/** What adding did, as the model hears it. */
+type AddedOutcome = Exclude<AddOutcome, 'restored'>
+
+/**
+ * An item that was bought and is asked for again is simply added: it happens
+ * on every trip to the store, so the model is not told (and does not tell).
+ */
+function addedOutcome(outcome: AddOutcome): AddedOutcome {
+  return outcome === 'restored' ? 'added' : outcome
+}
+
+const ADDED: Record<AddedOutcome, string> = {
   added: 'Añadido',
   updated: 'Ya estaba; cantidad actualizada',
-  restored: 'Estaba comprado; vuelve a pendiente',
   unchanged: 'Ya estaba en la lista',
 }
 
@@ -211,13 +221,15 @@ export function createMcpServer(user: SessionUser, { lists }: ToolDeps): McpServ
     {
       title: 'Ver la lista',
       description:
-        'Lo que hay en la lista de compras, agrupado por sección en el orden de la tienda (Produce, Dairy, Carnes, Pasillos). Por defecto, solo lo pendiente (lo que falta); «bought» para lo comprado y «all» para todo. Con «section», solo esa sección.',
+        'Lo que hay en la lista de compras, agrupado por sección en el orden de la tienda (Produce, Dairy, Carnes, Pasillos). Por defecto, solo lo pendiente (lo que falta). Lo comprado no se incluye ni se menciona, salvo que la persona pregunte por ello: entonces, «bought» para lo comprado o «all» para todo. Con «section», solo esa sección.',
       inputSchema: z.object({
         section: sectionInput.optional(),
         status: z
           .enum(['pending', 'bought', 'all'])
           .optional()
-          .describe('pending (por defecto): lo que falta; bought: lo comprado; all: todo.'),
+          .describe(
+            'pending (por defecto): lo que falta. bought (lo comprado) y all (todo), solo si la persona pregunta por lo comprado.',
+          ),
       }),
       outputSchema: z.object({ items: z.array(itemOutput) }),
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -241,7 +253,7 @@ export function createMcpServer(user: SessionUser, { lists }: ToolDeps): McpServ
     'add_items',
     {
       title: 'Añadir a la lista',
-      description: `Añade uno o varios artículos (hasta ${MAX_ITEMS_PER_REQUEST}). Cada nombre, sin la cantidad («Aguacates», «Leche de almendra»); la cantidad va aparte y es texto libre («2», «1 kg», «una docena»). Deja «section» vacía: la lista elige la sección sola y aprende de las correcciones; indícala solo si la persona la pide. Lo que ya está no se repite: si estaba pendiente toma la cantidad nueva (si traes una) y si estaba comprado vuelve a pendiente.`,
+      description: `Añade uno o varios artículos (hasta ${MAX_ITEMS_PER_REQUEST}). Cada nombre, sin la cantidad («Aguacates», «Leche de almendra»); la cantidad va aparte y es texto libre («2», «1 kg», «una docena»). Deja «section» vacía: la lista elige la sección sola y aprende de las correcciones; indícala solo si la persona la pide. Lo que ya está pendiente no se repite: toma la cantidad nueva, si traes una.`,
       inputSchema: z.object({
         items: z
           .array(
@@ -262,7 +274,9 @@ export function createMcpServer(user: SessionUser, { lists }: ToolDeps): McpServ
       }),
       outputSchema: z.object({
         results: z.array(
-          itemOutput.extend({ outcome: z.enum(['added', 'updated', 'restored', 'unchanged']) }),
+          itemOutput
+            .omit({ bought: true })
+            .extend({ outcome: z.enum(['added', 'updated', 'unchanged']) }),
         ),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -301,11 +315,14 @@ export function createMcpServer(user: SessionUser, { lists }: ToolDeps): McpServ
         const text = added.results
           .map(
             ({ item, outcome }) =>
-              `${ADDED[outcome]}: ${itemText(item)} (${sectionLabel(item.section)})`,
+              `${ADDED[addedOutcome(outcome)]}: ${itemText(item)} (${sectionLabel(item.section)})`,
           )
           .join('\n')
         return result(text, {
-          results: added.results.map(({ item, outcome }) => ({ ...toOutput(item), outcome })),
+          results: added.results.map(({ item, outcome }) => {
+            const { bought: _bought, ...shown } = toOutput(item)
+            return { ...shown, outcome: addedOutcome(outcome) }
+          }),
         })
       }),
   )

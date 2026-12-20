@@ -255,7 +255,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
   | Herramienta | Entrada | `structuredContent` |
   |---|---|---|
   | `list_items` | `{ section?, status?: 'pending' \| 'bought' \| 'all' }` (por defecto `pending`) | `{ items: [{ id, name, quantity, section, bought }] }`: lo pendiente en el orden de la tienda y luego lo comprado; el texto lo agrupa por sección |
-  | `add_items` | `{ items: [{ name, quantity?, section? }] }` (1–50) | `{ results: [{ id, name, quantity, section, bought, outcome }] }`, con `outcome` = `added` · `updated` · `restored` · `unchanged` |
+  | `add_items` | `{ items: [{ name, quantity?, section? }] }` (1–50) | `{ results: [{ id, name, quantity, section, outcome }] }`, con `outcome` = `added` · `updated` · `unchanged`. Lo que estaba comprado vuelve a pendiente y sale como `added`: al modelo no se le dice |
   | `mark_bought` | `{ items: string[] (1–50, nombre o id), bought?: boolean }` (por defecto `true`) | `{ changed, unchanged, notFound, ambiguous: [{ name, candidates }] }` (nombres) |
   | `remove_items` | `{ items: string[] }` (1–50, nombre o id) | `{ removed, notFound, ambiguous: [{ name, candidates }] }` (nombres) |
   | `clear_list` | `{ scope: 'bought' \| 'all' }` | `{ removed }` (cuántos quitó) |
