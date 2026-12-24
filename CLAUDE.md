@@ -4,7 +4,7 @@ Lista de compras personal: se ordena sola por secciones de la tienda (Produce, D
 
 - Qué se construye: `docs/SPEC.md` · referencia visual: `docs/boceto.html`
 - Cómo está hecho: `docs/ARCHITECTURE.md`
-- Plan y avance: GitHub `carlosero/compras`, milestone `v1`, mapa #1 (los demás issues son sus sub-issues).
+- Plan y avance: GitHub `carlosero/compras`, milestone `v2` (el actual, sin issue de mapa). Del `v1` solo queda su cierre, el #15 (con el mapa, #1), que espera al dueño: no se toma al decir «trabaja».
 - Lo privado (identificadores de Coolify, servidor y proyectos de referencia en esta máquina) está en `CLAUDE.local.md`, que no se sube. Léelo al empezar a trabajar y antes de desplegar. Si no existe, búscalo en Coolify por nombre (`compras`, `compras-db`) y pregúntale al dueño lo que falte.
 
 ## Repo público
@@ -18,7 +18,7 @@ Lista de compras personal: se ordena sola por secciones de la tienda (Produce, D
 - «trabaja» (o «sigue», «continúa», «dale», «avanza») → skill `trabaja` (`.claude/skills/trabaja/SKILL.md`): issue por issue, con commit y push a `main` de cada issue terminado y despliegue.
 - «despliega» (o «deploy», «sube a producción») → skill `despliega` (`.claude/skills/despliega/SKILL.md`).
 - Rama única: `main` (trunk-based).
-- Todo trabajo va ligado a un issue. Si aparece trabajo nuevo, se crea un issue en el milestone abierto (si no hay ninguno, se pregunta al dueño antes de crear uno).
+- Todo trabajo va ligado a un issue. Si aparece trabajo nuevo, se crea un issue en el milestone actual (si ya está cerrado, se pregunta al dueño antes de crear uno).
 
 ## Comandos (los crea el #2)
 
