@@ -2,7 +2,7 @@
 
 Lista de compras personal que se ordena sola por secciones de la tienda (Produce, Dairy, Carnes y Pasillos), se instala como app desde Chrome, aguanta la mala señal y se maneja también hablando con Claude, a través de su servidor MCP.
 
-> En desarrollo: la v1 se sigue en el milestone `v1` (mapa en el issue #1).
+> En desarrollo: la v2 se sigue en el milestone `v2`.
 
 - Qué es y cómo se usa: [docs/SPEC.md](docs/SPEC.md)
 - Cómo está hecho: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -54,7 +54,7 @@ Poner una contraseña nueva (de 10 a 72 caracteres, como en la app; una comilla 
 UPDATE users SET password_hash = crypt('la-contraseña-nueva', gen_salt('bf', 12)) WHERE email = 'persona@example.com';
 ```
 
-Borrar una cuenta, con su lista, sus sesiones, sus tokens personales y sus apps conectadas:
+Borrar una cuenta, con su lista, su historial de compras, sus sesiones, sus tokens personales y sus apps conectadas:
 
 ```sql
 DELETE FROM users WHERE email = 'persona@example.com';

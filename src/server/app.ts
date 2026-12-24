@@ -19,6 +19,7 @@ import { connectionRoutes } from './routes/connections'
 import { listRoutes } from './routes/list'
 import { type OAuthDeps, oauthApiRoutes, oauthRoutes } from './routes/oauth'
 import { productRoutes } from './routes/products'
+import { rememberTimeZone } from './routes/timeZone'
 import { tokenRoutes } from './routes/tokens'
 import { csrfGuard, ROBOTS_TXT, securityHeaders } from './security'
 import { ping, type Sql } from './sql'
@@ -125,6 +126,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   // Everything else under /api needs a session.
   app.use('/api/*', requireSession())
+  app.use('/api/*', rememberTimeZone(lists))
   app.route('/api', listRoutes(lists))
   app.route('/api', productRoutes(products))
   app.route('/api', tokenRoutes(tokens))

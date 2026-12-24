@@ -155,6 +155,37 @@ export const MIGRATIONS: readonly string[] = [
      RETURN NEW;
    END;
    $$;`,
+
+  // 7 · purchases: what was bought and when. It stays when the item is removed
+  // or goes back to pending, so `item_id` is not a foreign key. `bought_on` is
+  // the day in the time zone of the list; NULL there: the app has not said it
+  // yet, and the days are in UTC. `marked_at` is the moment the device said,
+  // even if its clock runs ahead: a retry brings the same. What is bought right now goes in first. The
+  // ALTER comes before reading it: it waits for the changes in progress (the
+  // previous container is still up) and holds the next ones back.
+  `ALTER TABLE lists ADD COLUMN time_zone text;
+
+   CREATE TABLE purchases (
+     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+     list_id    uuid NOT NULL REFERENCES lists (id) ON DELETE CASCADE,
+     item_id    uuid NOT NULL,
+     name       text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+     name_key   text NOT NULL CHECK (name_key <> ''),
+     quantity   text NOT NULL DEFAULT '' CHECK (char_length(quantity) <= 30),
+     section    text NOT NULL CHECK (section IN ('produce', 'dairy', 'meat', 'aisles')),
+     bought_at  timestamptz NOT NULL,
+     bought_on  date NOT NULL,
+     marked_at  timestamptz NOT NULL,
+     UNIQUE (list_id, item_id, marked_at)
+   );
+   CREATE INDEX purchases_by_day ON purchases (list_id, bought_on);
+
+   INSERT INTO purchases
+     (list_id, item_id, name, name_key, quantity, section, bought_at, bought_on, marked_at)
+   SELECT list_id, id, name, name_key, quantity, section, bought_at,
+          (bought_at AT TIME ZONE 'UTC')::date, bought_at
+   FROM items WHERE bought_at IS NOT NULL
+   ORDER BY bought_at, id;`,
 ]
 
 // Any constant works: it only has to be the same in every copy of the app.
@@ -163,9 +194,13 @@ const MIGRATION_LOCK = 51_240_417
 /**
  * Brings the schema up to date in one transaction. The advisory lock makes a
  * second container (during a deployment both can be up) wait for the first.
- * Returns how many migrations it applied.
+ * Returns how many migrations it applied. The tests pass only the first ones,
+ * to put data in the schema as it was.
  */
-export async function migrate(sql: Sql): Promise<number> {
+export async function migrate(
+  sql: Sql,
+  migrations: readonly string[] = MIGRATIONS,
+): Promise<number> {
   return sql.transaction(async (tx) => {
     await tx.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK])
     await tx.exec(
@@ -178,10 +213,10 @@ export async function migrate(sql: Sql): Promise<number> {
       'SELECT max(version) AS version FROM schema_migrations',
     )
     const current = row?.version ?? 0
-    for (let version = current; version < MIGRATIONS.length; version++) {
-      await tx.exec(MIGRATIONS[version] as string)
+    for (let version = current; version < migrations.length; version++) {
+      await tx.exec(migrations[version] as string)
       await tx.query('INSERT INTO schema_migrations (version) VALUES ($1)', [version + 1])
     }
-    return Math.max(0, MIGRATIONS.length - current)
+    return Math.max(0, migrations.length - current)
   })
 }

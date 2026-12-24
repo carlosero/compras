@@ -19,6 +19,7 @@ import { classify } from '../../shared/sections/classify'
 import { itemKey } from '../../shared/text'
 import type { Sql } from '../sql'
 import { Products } from './products'
+import { isBought, Purchases } from './purchases'
 
 interface ItemRow {
   id: string
@@ -127,18 +128,44 @@ export class Lists {
     })
   }
 
-  /** Runs `fn` with the list locked and raises the revision if it changed something. */
-  private change<T>(
-    listId: string,
-    fn: (tx: Sql) => Promise<{ changed: boolean; value: T }>,
-  ): Promise<{ revision: number; value: T }> {
-    return this.sql.transaction(async (tx) => {
-      const [list] = await tx.query<{ revision: string | number }>(
-        'SELECT revision FROM lists WHERE id = $1 FOR UPDATE',
+  /**
+   * Keeps the time zone the app says, which gives each purchase its day. The
+   * app says it every few seconds: the same one neither writes nor locks. The
+   * first one also moves what was counted in UTC; the next ones (a trip) only
+   * count from then on. The revision stays: the list did not change.
+   */
+  async setTimeZone(listId: string, timeZone: string): Promise<void> {
+    const [known] = await this.sql.query<{ time_zone: string | null }>(
+      'SELECT time_zone FROM lists WHERE id = $1',
+      [listId],
+    )
+    if (known?.time_zone === timeZone) return
+    await this.sql.transaction(async (tx) => {
+      const [list] = await tx.query<{ time_zone: string | null }>(
+        'SELECT time_zone FROM lists WHERE id = $1 FOR UPDATE',
         [listId],
       )
       if (!list) throw new Error(`List ${listId} does not exist`)
-      const { changed, value } = await fn(tx)
+      await tx.query('UPDATE lists SET time_zone = $2 WHERE id = $1', [listId, timeZone])
+      if (list.time_zone === null) await new Purchases(tx).moveToZone(listId, timeZone)
+    })
+  }
+
+  /**
+   * Runs `fn` with the list locked, and its time zone, and raises the revision
+   * if it changed something.
+   */
+  private change<T>(
+    listId: string,
+    fn: (tx: Sql, timeZone: string | null) => Promise<{ changed: boolean; value: T }>,
+  ): Promise<{ revision: number; value: T }> {
+    return this.sql.transaction(async (tx) => {
+      const [list] = await tx.query<{ revision: string | number; time_zone: string | null }>(
+        'SELECT revision, time_zone FROM lists WHERE id = $1 FOR UPDATE',
+        [listId],
+      )
+      if (!list) throw new Error(`List ${listId} does not exist`)
+      const { changed, value } = await fn(tx, list.time_zone)
       if (!changed) return { revision: Number(list.revision), value }
       const [bumped] = await tx.query<{ revision: string | number }>(
         'UPDATE lists SET revision = revision + 1 WHERE id = $1 RETURNING revision',
@@ -153,7 +180,8 @@ export class Lists {
    * (see planAdd). A known id is a retry: it changes nothing. All or nothing:
    * past 500 items, none is added. An entry without a section goes where
    * classify says, with what the list learned; and every name added (or back
-   * to pending) is remembered, except what «Deshacer» brings back.
+   * to pending) is remembered, except what «Deshacer» brings back. It never
+   * touches the purchases: what «Deshacer» brings back bought already has its own.
    */
   async addItems(listId: string, entries: AddItemEntry[]): Promise<AddItemsResponse | 'list_full'> {
     try {
@@ -259,16 +287,22 @@ export class Lists {
 
   /**
    * Renames, changes the quantity or the section, or marks as bought or
-   * pending. A change of section is a correction the list remembers.
+   * pending. A change of section is a correction the list remembers. `at` is
+   * when it was done on the device, for the purchase: without signal it can
+   * arrive hours later. Without it, now.
    */
   async updateItem(
     listId: string,
     id: string,
     patch: ItemPatch,
+    at?: string,
   ): Promise<UpdateItemResponse | 'not_found' | 'name_taken'> {
     const { revision, value } = await this.change(
       listId,
-      async (tx): Promise<{ changed: boolean; value: Item | 'not_found' | 'name_taken' }> => {
+      async (
+        tx,
+        timeZone,
+      ): Promise<{ changed: boolean; value: Item | 'not_found' | 'name_taken' }> => {
         const [current] = await tx.query<ItemRow>(
           `SELECT ${COLUMNS} FROM items WHERE list_id = $1 AND id = $2`,
           [listId, id],
@@ -286,13 +320,15 @@ export class Lists {
         }
 
         const before = toItem(current)
+        const now = this.timestamp()
+        const doneAt = at === undefined ? now : this.notAfterNow(at)
         const quantity = patch.quantity ?? before.quantity
         const section = patch.section ?? before.section
         const boughtAt =
           patch.bought === undefined
             ? before.boughtAt
             : patch.bought
-              ? (before.boughtAt ?? this.timestamp())
+              ? (before.boughtAt ?? doneAt)
               : null
         if (
           name === before.name &&
@@ -308,15 +344,23 @@ export class Lists {
            SET name = $3, name_key = $4, quantity = $5, section = $6, bought_at = $7, updated_at = $8
            WHERE list_id = $1 AND id = $2
            RETURNING ${COLUMNS}`,
-          [listId, id, name, key, quantity, section, boughtAt, this.timestamp()],
+          [listId, id, name, key, quantity, section, boughtAt, now],
         )
         if (!row) throw new Error('UPDATE returned no item')
         const item = toItem(row)
         // Moved by hand: the next time, that name goes straight there.
         if (section !== before.section) {
           const products = new Products(tx)
-          await products.corrected(listId, item, this.timestamp())
+          await products.corrected(listId, item, now)
           await products.trim(listId)
+        }
+        const purchases = new Purchases(tx)
+        if (isBought(before)) {
+          if (isBought(item)) await purchases.edited(listId, item, doneAt)
+          else await purchases.unmarked(listId, before, doneAt)
+        } else if (isBought(item)) {
+          await purchases.bought(listId, item, timeZone, at ?? now)
+          await purchases.trim(listId)
         }
         return { changed: true, value: item }
       },
@@ -343,8 +387,9 @@ export class Lists {
     refs: string[],
     bought: boolean,
   ): Promise<ByNameResponse<MarkOutcome>> {
-    const { revision, value } = await this.change(listId, async (tx) => {
+    const { revision, value } = await this.change(listId, async (tx, timeZone) => {
       const items = await this.itemsOf(tx, listId)
+      const purchases = new Purchases(tx)
       const done = new Map<string, { outcome: MarkOutcome; item: Item }>()
       const results: ByName<MarkOutcome>[] = []
       const now = this.timestamp()
@@ -366,13 +411,17 @@ export class Lists {
               [listId, match.item.id, bought ? now : null, now],
             )
             if (!row) throw new Error('UPDATE returned no item')
-            result = { outcome: 'changed', item: toItem(row) }
+            const item = toItem(row)
+            if (isBought(item)) await purchases.bought(listId, item, timeZone, now)
+            else if (isBought(match.item)) await purchases.unmarked(listId, match.item, now)
+            result = { outcome: 'changed', item }
           }
           done.set(match.item.id, result)
         }
         results.push({ ref, ...result })
       }
       const changed = [...done.values()].some((result) => result.outcome === 'changed')
+      if (changed && bought) await purchases.trim(listId)
       return { changed, value: results }
     })
     return { revision, results: value }

@@ -2,6 +2,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import type { Hono } from 'hono'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import type { ListSnapshot } from '../../shared/item'
+import { TIME_ZONE_HEADER } from '../../shared/timezone'
 import type { CreatedTokenResponse, TokensResponse } from '../../shared/tokens'
 import type { AppEnv } from '../routes/auth'
 import { jsonInit, makeTestApp, type TestApp, type TestAppOptions } from '../test-helpers'
@@ -364,6 +365,88 @@ describe('the MCP, with a client of the SDK', () => {
     await connect(app, { 'x-api-key': ana.token })
     const tokens = await ana.api<TokensResponse>('GET', '/tokens')
     expect(tokens.tokens[0]?.lastUsedAt).toBe(new Date(clock.now).toISOString())
+  })
+})
+
+describe('the purchases of mark_bought', () => {
+  const HOUR = 60 * 60_000
+
+  /** What Claude bought, with the day it counts in. */
+  async function purchases({ sql }: TestApp) {
+    const rows = await sql.query<{ name: string; bought_at: Date | string; day: string }>(
+      `SELECT name, bought_at, to_char(bought_on, 'YYYY-MM-DD') AS day
+       FROM purchases ORDER BY id`,
+    )
+    return rows.map((row) => [row.name, new Date(row.bought_at).toISOString(), row.day])
+  }
+
+  it('keeps each one once, on the day of the time zone the app said', async () => {
+    // The last night of November in New York.
+    const test = await setup({ start: Date.parse('2026-12-01T02:30:00.000Z') })
+    await test.app.request('/api/list', {
+      headers: { cookie: test.ana.cookie, [TIME_ZONE_HEADER]: 'America/New_York' },
+    })
+    const { call } = await connect(test.app, { 'x-api-key': test.ana.token })
+    await call('add_items', { items: [{ name: 'Leche' }, { name: 'Pan' }, { name: 'Café' }] })
+    expect(await purchases(test)).toEqual([])
+
+    // Named twice, bought once.
+    const marked = await call('mark_bought', { items: ['leche', 'pan', 'Leche'] })
+    expect(text(marked)).toBe('Marcado como comprado: Leche, Pan')
+    expect(marked.structuredContent).toEqual({
+      changed: ['Leche', 'Pan'],
+      unchanged: [],
+      notFound: [],
+      ambiguous: [],
+    })
+    const bought = [
+      ['Leche', '2026-12-01T02:30:00.000Z', '2026-11-30'],
+      ['Pan', '2026-12-01T02:30:00.000Z', '2026-11-30'],
+    ]
+    expect(await purchases(test)).toEqual(bought)
+
+    test.clock.now += HOUR
+    const again = await call('mark_bought', { items: ['leche'] })
+    expect(text(again)).toBe('Ya estaba comprado: Leche')
+    expect(await purchases(test)).toEqual(bought)
+  })
+
+  it('takes one back before 12 hours, and keeps it after', async () => {
+    const test = await setup()
+    const { call } = await connect(test.app, { 'x-api-key': test.ana.token })
+    await call('add_items', { items: [{ name: 'Leche' }, { name: 'Pan' }] })
+    await call('mark_bought', { items: ['leche', 'pan'] })
+    const [, pan] = await purchases(test)
+
+    test.clock.now += 12 * HOUR - 1_000
+    const back = await call('mark_bought', { items: ['leche'], bought: false })
+    expect(text(back)).toBe('De vuelta a pendiente: Leche')
+    expect(back.structuredContent).toEqual({
+      changed: ['Leche'],
+      unchanged: [],
+      notFound: [],
+      ambiguous: [],
+    })
+    expect(await purchases(test)).toEqual([pan])
+
+    test.clock.now += 1_000
+    const later = await call('mark_bought', { items: ['pan'], bought: false })
+    expect(text(later)).toBe('De vuelta a pendiente: Pan')
+    expect(await purchases(test)).toEqual([pan])
+  })
+
+  it('keeps them when Claude removes the items or empties the list', async () => {
+    const test = await setup()
+    const { call } = await connect(test.app, { 'x-api-key': test.ana.token })
+    await call('add_items', { items: [{ name: 'Leche' }, { name: 'Pan' }, { name: 'Café' }] })
+    await call('mark_bought', { items: ['leche', 'pan', 'café'] })
+    const all = await purchases(test)
+    expect(all).toHaveLength(3)
+
+    await call('remove_items', { items: ['leche'] })
+    await call('clear_list', { scope: 'bought' })
+    await call('clear_list', { scope: 'all' })
+    expect(await purchases(test)).toEqual(all)
   })
 })
 

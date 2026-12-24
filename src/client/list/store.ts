@@ -234,7 +234,8 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         case 'add':
           return api.add(op.entries.map(addInput))
         case 'update':
-          return api.update(op.id, op.patch)
+          // With when it was done here: without signal it can arrive hours later.
+          return api.update(op.id, { ...op.patch, at: op.at })
         case 'remove':
           return api.remove(op.id)
         case 'clear':

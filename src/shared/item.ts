@@ -113,6 +113,11 @@ export const updateItemBodySchema = z.object({
   quantity: quantitySchema.optional(),
   section: sectionSchema.optional(),
   bought: z.boolean().optional(),
+  /**
+   * When it was done on the device: a change made without signal can arrive
+   * hours later. Optional because an older version of the app does not send it.
+   */
+  at: timestampSchema.optional(),
 })
 
 export const clearListBodySchema = z.object({
@@ -123,8 +128,10 @@ export const clearListBodySchema = z.object({
 export type AddItemInput = z.input<typeof addItemSchema>
 /** An entry to add, clean and valid. */
 export type AddItemEntry = z.output<typeof addItemSchema>
+/** What the client sends to change an item (before cleaning). */
 export type UpdateItemBody = z.input<typeof updateItemBodySchema>
-export type ItemPatch = z.output<typeof updateItemBodySchema>
+/** Only what changes of the item; when it was done goes apart. */
+export type ItemPatch = Omit<z.output<typeof updateItemBodySchema>, 'at'>
 
 /**
  * Adding a name that is already in the list never repeats it: a bought item

@@ -1,6 +1,6 @@
-# compras · especificación de la v1
+# compras · especificación
 
-> Definida el 2026-12-05. El avance se sigue en GitHub: milestone `v1`, issue #1 (mapa).
+> La v1 se definió el 2026-12-05; la v2 añade el historial de compras. El avance se sigue en GitHub: milestone `v2`.
 > Referencia visual: [`docs/boceto.html`](boceto.html) (descárgalo y ábrelo en el navegador).
 
 ## Qué es
@@ -29,7 +29,7 @@ Cada persona tiene su cuenta (correo y contraseña) y su lista. Vive en el servi
 
 - La lista siempre sigue ese orden. Las secciones vacías no se muestran.
 - **Pasillos** es la sección por defecto: lo que la lista no reconoce va ahí, y moverlo es un toque.
-- En la v1 las secciones y su orden son fijos.
+- Las secciones y su orden son fijos.
 
 ### Clasificación automática
 
@@ -130,15 +130,26 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 - Si mientras tanto la lista cambió en otro sitio (por ejemplo, Claude añadió algo), se juntan las dos cosas; si los dos tocaron el mismo artículo, gana el último cambio.
 - Con conexión y la app a la vista, la lista se actualiza sola.
 
+## Historial de compras
+
+Cada vez que marcas algo como comprado, en la app o a través de Claude, queda guardada una compra: qué, cuánto, de qué sección y cuándo. Por ahora solo se guarda; todavía no se puede consultar.
+
+- **Se corrige durante 12 horas.** Si desmarcas algo antes, fue un error y esa compra se borra; si cambias su nombre, su cantidad o su sección mientras sigue comprado, la compra cambia también. Pasadas las 12 horas el historial se queda como está: desmarcar es que hace falta otra vez.
+- **Limpiar la lista no lo toca.** Volver a añadir algo comprado, «Borrar», «Quitar comprados» y «Vaciar la lista» dejan sus compras guardadas, y «Deshacer» no las repite.
+- **Cuenta la hora del toque.** Lo que marcas sin señal queda con la hora en que lo tocaste, no con la hora en que se envía.
+- **El día es el de donde está tu teléfono:** lo comprado la última noche del mes cuenta en ese mes, y lo ya guardado no cambia de día si luego viajas. Lo que marca Claude usa la última zona horaria que dijo la app.
+- Lo que ya estaba en «Comprado» al llegar esta función entra como primeras compras, con su fecha.
+
 ## Privacidad y datos
 
 - Una cuenta por persona: el correo es el usuario y la contraseña se guarda con bcrypt. Sesiones de 30 días que se alargan mientras se usan; «Salir» la cierra y borra del teléfono la copia de la lista y lo que estuviera por enviar.
 - Sin correos de ningún tipo: compras no usa ningún servicio de correo (ni verificación, ni códigos, ni enlaces, ni recuperación de contraseña). Cada persona recuerda su contraseña; si alguien la pierde, el dueño la cambia en la base (receta en el README).
+- De cada compra se guarda qué, cuánto, la sección y cuándo, y de tu teléfono, su zona horaria (por ejemplo, `America/New_York`; nunca la ubicación), para saber en qué día cae. Como mucho 50 000 compras por lista: al pasarse, se borran las más antiguas. Si se borra la cuenta, se borran con ella.
 - Las sesiones, los tokens personales y los de OAuth se guardan solo como hash.
 - Datos en un Postgres del propio servidor (Coolify), con copia diaria automática (se guardan 14).
 - La web no se indexa y no hace peticiones a terceros (las fuentes son propias).
 
-## Fuera de alcance en la v1 (ideas para después)
+## Fuera de alcance (ideas para después)
 
 - Compartir una lista con otra persona de la casa.
 - Varias listas o tiendas, con secciones propias o en otro orden.

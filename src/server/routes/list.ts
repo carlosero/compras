@@ -78,11 +78,13 @@ export function listRoutes(lists: Lists): Hono<AppEnv> {
     if (!isUuid(id)) return notFound(c)
     const body = await readBody(c, updateItemBodySchema)
     if (!body.ok) return body.response
-    const result = await lists.updateItem(sessionUser(c).listId, id, body.data)
+    // When it was done is not a change of the item: it goes apart.
+    const { at, ...patch } = body.data
+    const result = await lists.updateItem(sessionUser(c).listId, id, patch, at)
     if (result === 'not_found') return notFound(c)
     if (result === 'name_taken') {
       return c.json<ApiErrorBody>(
-        { error: `Ya hay «${body.data.name}» en la lista.`, code: 'name_taken' },
+        { error: `Ya hay «${patch.name}» en la lista.`, code: 'name_taken' },
         409,
       )
     }

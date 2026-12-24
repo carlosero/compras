@@ -1,6 +1,6 @@
 # compras · arquitectura
 
-> Decisiones técnicas de la v1. Si una cambia, se actualiza aquí en el mismo commit y se comenta en el issue.
+> Decisiones técnicas. Si una cambia, se actualiza aquí en el mismo commit y se comenta en el issue.
 
 ## Decisiones
 
@@ -31,11 +31,11 @@ En `dependencies` solo va lo que el servidor necesita en producción (Hono, `@ho
 
 ```
 src/
-  shared/          modelo, esquemas Zod, texto (parseEntry, itemKey), cuentas, match.ts (findItem, findSection: lo que nombra el MCP), tokens.ts (tokens personales)
+  shared/          modelo, esquemas Zod, texto (parseEntry, itemKey), cuentas, match.ts (findItem, findSection: lo que nombra el MCP), timezone.ts (la zona horaria y el día en ella), tokens.ts (tokens personales)
     sections/      SECTIONS, dictionary.ts, classify.ts
   server/          index.ts (arranque), app.ts (Hono), config.ts, sql.ts, migrations.ts, security.ts, https.ts
-    domain/        list.ts, products.ts, accounts.ts, tokens.ts, oauth.ts (clientes, códigos, tokens y conexiones): la única capa que toca la base
-    routes/        auth, list (la lista y sus artículos), products, tokens, connections, oauth; request.ts (leer el cuerpo con Zod, ids uuid)
+    domain/        list.ts, purchases.ts (el historial), products.ts, accounts.ts, tokens.ts, oauth.ts (clientes, códigos, tokens y conexiones): la única capa que toca la base
+    routes/        auth, list (la lista y sus artículos), products, tokens, connections, oauth; request.ts (leer el cuerpo con Zod, ids uuid), timeZone.ts (guardar la zona horaria que dice la app)
     mcp/           server.ts (herramientas), http.ts (POST /mcp: host, credencial y límite), credentials.ts (token personal u OAuth), rateLimit.ts (cubeta por cuenta)
     oauth/         metadata.ts (descubrimiento), clients.ts (registro y credenciales del cliente), authorize.ts (validar la petición, página de error), grants.ts (POST /oauth/token), tokens.ts (prefijos, duraciones y PKCE)
   client/
@@ -100,6 +100,16 @@ interface ListSnapshot {
 - «Deshacer» vuelve a añadir lo borrado con su `id`, `boughtAt` y `createdAt`: vuelve a su sitio y a su estado. Esas fechas solo cuentan al crear y nunca quedan en el futuro. Un `id` que ya usa otra lista no se reutiliza: el servidor da uno nuevo.
 - Cada cambio bloquea la fila de la lista (`SELECT … FOR UPDATE`) y cada lectura la comparte (`FOR SHARE`): dos cambios a la vez no se pisan la revisión y una lectura nunca ve un cambio a medias.
 
+#### Historial de compras (`domain/purchases.ts`)
+
+- **Cuándo se registra:** al pasar de pendiente a comprado, en la misma transacción que el cambio y con el artículo tal como queda. `Lists` llama a `Purchases` desde `updateItem` (la app) y `markByName` (el MCP); nada más escribe en `purchases`. Añadir no registra nada, tampoco cuando «Deshacer» devuelve algo ya comprado: su compra sigue ahí.
+- **Reintentos:** marcar lo ya comprado no cambia nada. Si entre el envío y el reintento el artículo volvió a pendiente, el reintento lo marca otra vez, pero trae la misma hora: la clave única (lista, artículo, `marked_at`) no deja contar dos veces la compra. `marked_at` es la hora que dijo el dispositivo, sin recortar; con un reloj adelantado, `bought_at` se recorta a la del servidor y sería otra en cada envío.
+- **La compra actual** de un artículo comprado es la que tiene su mismo `bought_at`; si no hay ninguna, la última de ese artículo (con un reloj adelantado, un reintento o «Deshacer» pueden traer una hora que el servidor había recortado). Las anteriores no se corrigen.
+- **Margen de 12 horas** (`CORRECTION_WINDOW_MS`), desde el `bought_at` de la compra hasta la hora en que se hizo el cambio, no la de llegada: antes, desmarcar borra la compra y editar corrige su nombre, cantidad y sección (nunca su fecha); a las 12 horas justas ya no se toca.
+- **Lo hecho antes de la compra que llega después:** un desmarcado sin señal anterior a una compra hecha desde otro sitio no la borra, porque hablaba de otra (con 5 minutos de margen por los relojes, `CLOCK_SKEW_MS`); una edición así sí la corrige.
+- **No lo tocan** volver a añadir, borrar, quitar lo comprado ni vaciar. Tras volver a añadir algo, marcarlo es otra compra.
+- **Tope:** 50 000 compras por lista; al pasarse, se borran las de `bought_at` más antiguo.
+
 ### Base de datos
 
 Postgres 17. En producción, `compras-db` en Coolify; en desarrollo y en las pruebas de punta a punta, el de `compose.yaml` (puerto 5434).
@@ -122,9 +132,10 @@ CREATE TABLE sessions (
 
 CREATE TABLE lists (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id     uuid NOT NULL UNIQUE REFERENCES users ON DELETE CASCADE,   -- en la v1, una por cuenta
+  user_id     uuid NOT NULL UNIQUE REFERENCES users ON DELETE CASCADE,   -- una por cuenta
   revision    bigint NOT NULL DEFAULT 0,
-  created_at  timestamptz NOT NULL DEFAULT now()
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  time_zone   text                               -- nombre IANA; NULL: la app aún no la ha dicho (UTC)
 );
 
 CREATE TABLE items (
@@ -139,6 +150,21 @@ CREATE TABLE items (
   updated_at  timestamptz NOT NULL DEFAULT now(),
   UNIQUE (list_id, name_key)
 );
+
+CREATE TABLE purchases (                         -- el historial: qué se compró y cuándo
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  list_id    uuid NOT NULL REFERENCES lists ON DELETE CASCADE,
+  item_id    uuid NOT NULL,                      -- sin clave foránea: el artículo se borra y la compra se queda
+  name       text NOT NULL,                      -- nombre, cantidad y sección, como estaban al comprarlo
+  name_key   text NOT NULL,
+  quantity   text NOT NULL DEFAULT '',
+  section    text NOT NULL CHECK (section IN ('produce', 'dairy', 'meat', 'aisles')),
+  bought_at  timestamptz NOT NULL,
+  bought_on  date NOT NULL,                      -- el día en la zona horaria de la lista
+  marked_at  timestamptz NOT NULL,               -- la hora que dijo el dispositivo, sin recortar
+  UNIQUE (list_id, item_id, marked_at)           -- un reintento no cuenta dos veces
+);
+CREATE INDEX purchases_by_day ON purchases (list_id, bought_on);
 
 CREATE TABLE products (                          -- lo que la lista ha aprendido
   list_id         uuid NOT NULL REFERENCES lists ON DELETE CASCADE,
@@ -197,6 +223,7 @@ CREATE TABLE oauth_tokens (
 
 - `sql.ts` es la única puerta a la base: `query` (una sentencia con `$1…`), `exec`, `transaction` y `close`. En producción va sobre un `pg.Pool` (5 conexiones); en las pruebas, sobre PGlite.
 - Migraciones en `migrations.ts`: una lista de SQL que solo crece, registrada en `schema_migrations`, aplicada al arrancar en una transacción con `pg_advisory_xact_lock` (por si durante un despliegue arrancan dos contenedores). Si fallan, el servidor no arranca.
+- La migración 7 crea `purchases` y carga como primeras compras lo que estaba comprado, con su `bought_at` y el día en UTC (aún no se conoce ninguna zona). Su `ALTER TABLE lists` va antes de leer los artículos: espera a los cambios en curso del contenedor anterior y frena los siguientes hasta terminar, para que lo copiado esté completo.
 - `pgcrypto` (para `crypt()` y `gen_salt()`) y el trigger `users_password_changed`, que borra las sesiones, los tokens personales y los códigos y tokens de OAuth de una cuenta cuando cambia su `password_hash`: restablecer una contraseña desde `psql` cierra todo lo abierto y desconecta sus apps. La receta va en el README.
 - Todas las consultas filtran por la lista de quien llama: lo de otra cuenta responde 404, igual que lo que no existe. Un id que no es un uuid no existe (404) sin llegar a Postgres. Los textos con el carácter NUL se rechazan (400).
 - Las sesiones caducadas, los códigos de OAuth que vencieron hace más de un día (un código usado que vuelve tiene que seguir revocando un tiempo) y los tokens de OAuth caducados (también los revocados y los ya rotados) se borran al arrancar y una vez al día. Los clientes de OAuth (`oauth_clients`) no se borran nunca: Claude reutiliza su `client_id`, y si desapareciera habría que quitar el conector y añadirlo otra vez; el registro tiene su límite por IP.
@@ -214,7 +241,7 @@ Todo bajo `/api`, en JSON y con `Cache-Control: no-store`. Un cuerpo que no pasa
 | POST | `/api/auth/logout` | no | borra la sesión de la base y la cookie → 204 |
 | GET | `/api/list` | sí | `{ revision, items }` con `ETag: "<revision>"`; con `If-None-Match` igual → 304 |
 | POST | `/api/items` | sí | `{ items: [{ id?, name, quantity?, section?, boughtAt?, createdAt? }] }` (1–50) → `{ revision, results: [{ item, outcome }] }`, con `outcome` = `added` · `updated` · `restored` · `unchanged`. Con el `id` de un artículo que ya no existe, lo vuelve a crear con su estado y su sitio (así funciona «Deshacer»); con un `id` que ya está en la lista, es un reintento (`unchanged`). 409 `list_full` si pasaría de 500 artículos (entonces no añade nada) |
-| PATCH | `/api/items/:id` | sí | `{ name?, quantity?, section?, bought? }` → `{ revision, item }`; 409 `name_taken` si el nombre nuevo ya está en la lista; 404 si ya no está. `bought: true` conserva la hora de compra si ya estaba comprado |
+| PATCH | `/api/items/:id` | sí | `{ name?, quantity?, section?, bought?, at? }` → `{ revision, item }`; 409 `name_taken` si el nombre nuevo ya está en la lista; 404 si ya no está. `bought: true` conserva la hora de compra si ya estaba comprado. `at` (ISO 8601 con zona) es cuándo se hizo el cambio en el dispositivo: da la hora de compra y mide el margen de 12 horas. Nunca queda en el futuro (se recorta a la hora del servidor) y, si falta (una versión anterior de la app), es la de llegada |
 | DELETE | `/api/items/:id` | sí | `{ revision }`, también si ya no existía (así la cola sabe en qué revisión quedó) |
 | POST | `/api/list/clear` | sí | `{ scope: 'bought' \| 'all' }` → `{ revision, removed }` |
 | GET | `/api/products` | sí | `{ products: [{ name, section, timesAdded, lastAddedAt }] }`, para sugerencias y clasificación sin conexión |
@@ -225,6 +252,12 @@ Todo bajo `/api`, en JSON y con `Cache-Control: no-store`. Un cuerpo que no pasa
 | DELETE | `/api/connections/:clientId` | sí | revoca los tokens de ese cliente para la cuenta → 204; 404 si no estaba conectado (o es de otra cuenta) |
 | GET | `/api/oauth/client` | sí | `?client_id=…&redirect_uri=…` → `{ clientName, redirectHost }` para la pantalla «Conectar»: el nombre que dio el cliente (`App sin nombre` si no registró uno) y el host al que va el código, como lo lee el parser de URL (el registro es abierto: cualquiera puede llamarse «Claude»); 404 si el cliente no existe, 400 `bad_request` si esa `redirect_uri` no es exactamente una de las suyas |
 | POST | `/api/oauth/authorize` | sí | `{ approve, query }`: la decisión de «Conectar» con la petición tal como llegó → `{ redirectTo }` (con `code`, o con `error`: `access_denied` al cancelar); 400 `bad_request` si la petición no vale antes de poder confiar en su `redirect_uri` |
+
+**Zona horaria** (`x-time-zone`, un nombre IANA como `America/New_York`): la app la envía al pedir la lista y al cambiar un artículo, leída cada vez porque el teléfono puede viajar con la app abierta. El servidor la acepta en cualquier ruta con sesión y la guarda en `lists.time_zone` antes de atender la petición, así que lo que esa petición marca ya cuenta en su día. Con ella se calcula `bought_on`, también para lo que marca Claude, que no tiene zona propia.
+
+- Si falta o no vale (un nombre inventado, un desfase como `-05:00`), se ignora sin error y la lista sigue con la que tenía; sin ninguna, UTC.
+- La primera vez que se conoce, los días de las compras ya guardadas, que estaban en UTC, se recalculan en ella. Los cambios siguientes (un viaje) solo valen para las compras que lleguen desde entonces.
+- No sube la revisión, porque la lista no cambió (un `If-None-Match` igual sigue dando 304), y repetir la misma ni escribe ni bloquea: llega cada 15 s.
 
 Fuera de `/api`:
 
@@ -286,7 +319,7 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 - **Instalar:** en Ajustes, «Instalar» abre el diálogo del navegador cuando lo ofrece (`beforeinstallprompt`, Chrome y Edge); si no, los pasos para Chrome y para iPhone. Dentro de la app instalada (`display-mode: standalone`) dice que ya está instalada. El navegador conserva también su propia forma de ofrecerla.
 - **Lista local** (`list/outbox.ts`, sobre `storage.ts`): la última `ListSnapshot` con `products` (`compras:v1:<userId>:list`) y la cola (`compras:v1:<userId>:outbox`), en `localStorage`, guardadas después de cada cambio. Al leerlas se validan con Zod; lo que no encaja se deja de lado, como si no hubiera copia. Si el navegador no deja guardar, la app funciona igual, sin copia.
 - **Abrir sin conexión:** se recuerda la última cuenta que entró en el dispositivo (`compras:v1:account`: id y correo; la sesión sigue siendo solo la cookie `HttpOnly`). Con ella, la app abre al instante con esa cuenta y su copia, y el servidor confirma la sesión mientras tanto: si terminó, la página se queda y pide entrar de nuevo (como cuando caduca usándola), sin perder lo pendiente. Sin cuenta recordada y sin red, «Sin conexión» con «Reintentar». «Salir» borra del dispositivo la copia, la cola y la cuenta, aunque no haya red. Al entrar otra cuenta se borra lo de la anterior.
-- **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`), así que repetir una es inofensivo. Se envían en orden y de una en una, en cuanto se hacen; mientras se carga la lista no sale ninguna, para que una copia anterior no deshaga un cambio. Si no se puede, se reintenta al volver la conexión (`online`), al volver a la app, con cada cambio nuevo y en cada refresco con la app a la vista; si no, tras 1, 2, 5, 10, 20 y 40 s, y luego cada minuto. Una petición sin respuesta en 20 s cuenta como sin conexión.
+- **Cola de cambios** (`list/store.ts`, con las operaciones puras de `list/ops.ts`): cada cambio se aplica al momento en la interfaz y se guarda como operación (`add` con el id del cliente, `patch` con el estado final, `delete`, `clear`), así que repetir una es inofensivo. Un `patch` lleva también la hora del toque (`at`): enviado horas después, la compra queda con su hora real, y marcar y desmarcar sin señal no deja ninguna. Se envían en orden y de una en una, en cuanto se hacen; mientras se carga la lista no sale ninguna, para que una copia anterior no deshaga un cambio. Si no se puede, se reintenta al volver la conexión (`online`), al volver a la app, con cada cambio nuevo y en cada refresco con la app a la vista; si no, tras 1, 2, 5, 10, 20 y 40 s, y luego cada minuto. Una petición sin respuesta en 20 s cuenta como sin conexión.
 - **Errores al enviar:** sin red o con el servidor caído un momento (502, 503, 504 y los 52x de Cloudflare) el cambio espera sin límite y el aviso dice «Sin conexión»; un 408 o 429 espera igual; un 500 se reintenta y a la tercera se descarta con un aviso; un 401 detiene la cola y pide entrar sin perderla; otro 4xx descarta ese cambio y dice por qué (un 404, en silencio: ya no existe).
 - **Avisos** bajo la cabecera: «Sin conexión» (el navegador perdió la conexión o el servidor no responde; mientras el navegador diga que no hay red, el aviso se queda aunque llegue una respuesta que ya venía en camino), «Sin conexión · N cambios por enviar» y «Enviando…» mientras sale lo que esperaba.
 - **Lo que se ve** = la última lista del servidor + la cola aplicada encima. Al abrir, primero la copia guardada con su cola; si llega una revisión nueva mientras hay cola, la cola se vuelve a aplicar sobre ella; en un mismo artículo gana el último cambio.
@@ -342,8 +375,9 @@ En producción, el servidor sirve también `dist/client`, con *fallback* a `inde
 
 ## Pruebas
 
-- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos y esperas, descartes, 401, revisión y fusión con una nueva, «Deshacer», sección prevista y lo aprendido; la copia y la cola guardadas al cerrar y abrir; la sesión con la cuenta recordada; búsqueda de sugerencias).
+- **Unitarias** (Vitest): `shared` (`parseEntry`, `itemKey` y `classify` con sus tablas de casos, el diccionario sin palabras repetidas, esquemas, zonas horarias válidas y el día de un momento en ellas, con fin de mes, de año y cambios de hora) y cliente (`list/ops` y `list/store` contra un servidor falso: cambios optimistas, orden, reintentos y esperas, descartes, 401, revisión y fusión con una nueva, «Deshacer», sección prevista y lo aprendido, la hora de cada cambio enviada tal cual aunque salga horas después o tras cerrar la app; cuándo va la cabecera de la zona horaria; la copia y la cola guardadas al cerrar y abrir; la sesión con la cuenta recordada; búsqueda de sugerencias).
 - **Servidor** (Vitest + `app.request()`): cada archivo migra una base PGlite una vez y cada prueba usa un clon, así que `npm run check` no necesita Docker. Incluye el MCP: el 401 sin credencial, con un token inventado y con uno revocado, el 403 de otro host, el 405, los dos 429 (por cuenta y por IP, que nunca frena una credencial válida), el rechazo de `subscriptions/listen`, el aislamiento entre dos cuentas y cada herramienta (duplicados, sección por id o por etiqueta, nombres parciales, ambiguos o inexistentes, vaciar), con un cliente del SDK (`@modelcontextprotocol/client`) contra la app Hono; también `/api/tokens`, la cubeta del límite, `findItem` y `findSection`. Y OAuth: los dos metadatos con sus variantes y CORS; el registro (público, confidencial, `redirect_uri` no permitida o engañosa, metadatos no admitidos, el límite por IP); cada error de authorize, con su página o su vuelta al cliente; el nombre y el host de «Conectar»; «Permitir» y «Cancelar» (sesión, CSRF, revalidación); el token (PKCE incorrecto, otra `redirect_uri`, otro cliente, código caducado, código reutilizado → revocación (también ya caducado), rotación del refresh y su reutilización → revocación, clientes confidenciales por Basic y por formulario, cada error de §5.2); el 401 en `/mcp` con un access token caducado, revocado o inventado; el cambio de contraseña, `/api/connections` (lista, último uso, desconectar), el orden de los bloqueos (cuenta antes que código o token), la limpieza, el aislamiento entre dos cuentas y el flujo completo: registro, sesión, «Permitir», token y `tools/list` con el cliente del SDK.
+- **Historial** (también con `app.request()`): `routes/purchases.test.ts` cubre lo que registra una compra y lo que no (reintentos, «Deshacer»), desmarcar y editar justo antes y a las 12 horas, lo que llega tarde, lo que no toca el historial, la zona horaria (la última noche del mes al oeste de UTC, sin zona o con una que no vale, la primera vez y un viaje), el tope, el aislamiento entre dos cuentas y el borrado con la cuenta. `mcp.test.ts` comprueba las compras de `mark_bought` (una sola vez, en el día de la zona de la app, y el margen de 12 horas), y `migrations.test.ts`, que lo comprado antes de la migración queda como compra con su fecha. `offline.test.ts` une la cola real del cliente con el servidor real, sin dobles: lo marcado sin conexión y enviado horas después, las respuestas perdidas, «Deshacer», el reloj adelantado y dos teléfonos a la vez.
 - **Componentes** (Testing Library + jsdom): piezas con lógica (formularios, campo de añadir con sugerencias, ficha del artículo) y la pantalla de la lista contra un servidor en memoria (`src/client/test/listServer.ts`), con sus atajos de teclado (que no actúan al escribir, con un diálogo abierto ni con modificadores) y sus anuncios. Aparte, `shortcutFor` y `visibleArea` con sus casos.
 - **De punta a punta** (Playwright, Chromium): contra el build de producción y el Postgres de `compose.yaml`, en una base `compras_e2e` que se borra y se crea en cada ejecución. El flujo completo (`flow.spec.ts`), con una cuenta nueva creada desde «Crear cuenta»: añadir varios con cantidades, la clasificación, corregir una sección en la ficha y que al volver a añadirlo vaya directo a la nueva, las sugerencias (con la sección aprendida y con una cantidad delante), marcar, sin conexión y de vuelta, «Quitar comprados», «Vaciar la lista» y «Salir», mirando también el servidor. El aislamiento entre dos cuentas, en dos navegadores: cada una ve solo lo suyo, y con el id real de un artículo ajeno la API responde 404 al cambiarlo y no lo borra. El MCP con un token personal (`mcp.spec.ts`): se crea en Ajustes, `tools/list` y las cinco herramientas con `x-api-key`, lo que hacen aparece en la lista en pantalla, y revocado responde 401. También sin conexión (`context.setOffline`: los cambios esperan aunque se recargue y se envían al volver; mientras tanto no se mira el servidor, porque con el service worker al mando Chromium puede dejar salir una petición que da por fallida), lo que cambia fuera apareciendo solo, service worker, OAuth y axe. Una ejecución crea como mucho tres cuentas (el límite por IP y hora del servidor): la compartida (`E2E_EMAIL`), la de `accounts.spec.ts` y la del flujo completo. Que Chrome pueda instalarla se comprueba con DevTools (`Page.getInstallabilityErrors`) en un perfil propio y con el Chromium completo: en los contextos de siempre de Playwright Chrome no lo evalúa. La misma suite pasa contra un contenedor de la imagen Docker con `E2E_BASE_URL` (sin servidor propio ni borrado de la base: receta en el README).
 - `npm run check` = tipos + lint + pruebas. Tiene que pasar antes de cada commit; la CI de GitHub ejecuta lo mismo en cada push a `main`.

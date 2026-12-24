@@ -1,4 +1,4 @@
-import type { AddItemInput, ClearScope, Item, ItemPatch } from '../../shared/item'
+import type { AddItemInput, ClearScope, Item, UpdateItemBody } from '../../shared/item'
 import { learnedSections, type Product } from '../../shared/products'
 import { classify } from '../../shared/sections/classify'
 import {
@@ -64,7 +64,8 @@ export function fakeListServer(items: Item[] = [], products: Product[] = []) {
     },
     'PATCH /api/items/:id': (init, url) => {
       const id = lastSegment(url)
-      const patch = body(init) as ItemPatch
+      // When it was done on the device; an older app does not say it: now.
+      const { at = new Date().toISOString(), ...patch } = body(init) as UpdateItemBody
       if (!state.items.some((candidate) => candidate.id === id)) {
         return jsonResponse(
           { error: 'Ese artículo ya no está en la lista.', code: 'not_found' },
@@ -77,7 +78,6 @@ export function fakeListServer(items: Item[] = [], products: Product[] = []) {
           409,
         )
       }
-      const at = new Date().toISOString()
       const before = change({ kind: 'update', at, id, patch })
       const item = state.items.find((candidate) => candidate.id === id) as Item
       if (item.section !== before.find((candidate) => candidate.id === id)?.section) {

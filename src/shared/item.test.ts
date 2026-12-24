@@ -66,6 +66,22 @@ describe('updateItemBodySchema and clearListBodySchema', () => {
     expect(clearListBodySchema.safeParse({ scope: 'bought' }).success).toBe(true)
     expect(clearListBodySchema.safeParse({ scope: 'todo' }).success).toBe(false)
   })
+
+  it.each(['2026-12-01T01:30:00.000Z', '2026-11-30T20:30:00-05:00'])(
+    'accept %s as when the change was made',
+    (at) => {
+      expect(updateItemBodySchema.parse({ bought: true, at })).toEqual({ bought: true, at })
+    },
+  )
+
+  it('do not need when the change was made: an older app does not send it', () => {
+    expect(updateItemBodySchema.parse({ bought: true })).not.toHaveProperty('at')
+  })
+
+  it.each(['ayer', '2026-11-30', '2026-11-30T20:30:00', ''])('reject «%s» as a date', (at) => {
+    const result = updateItemBodySchema.safeParse({ bought: true, at })
+    expect(result.error?.issues[0]?.message).toBe('La fecha no es válida.')
+  })
 })
 
 describe('planAdd', () => {

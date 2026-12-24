@@ -6,6 +6,7 @@ import type {
   Item,
   ListSnapshot,
   RemoveItemResponse,
+  UpdateItemBody,
   UpdateItemResponse,
 } from '../../shared/item'
 import { learnedSections, type Product } from '../../shared/products'
@@ -19,7 +20,7 @@ import { createListStore, type ListDeps, RETRY_DELAYS_MS } from './store'
 const START = Date.UTC(2026, 11, 5, 12)
 
 /** A server in memory with the same rules, that can fail on demand. */
-function fakeServer(items: Item[] = []) {
+function fakeServer(items: Item[] = [], now: () => number = () => START) {
   const state = {
     revision: 0,
     items,
@@ -29,6 +30,8 @@ function fakeServer(items: Item[] = []) {
     productRequests: 0,
     /** Every entry sent to add, as it was sent. */
     sent: [] as AddItemInput[],
+    /** Every change to an item that arrived, as it was sent. */
+    updates: [] as UpdateItemBody[],
     /** No connection: every request fails until it is back. */
     down: false,
   }
@@ -60,7 +63,7 @@ function fakeServer(items: Item[] = []) {
     add: (entries) => {
       state.sent.push(...entries)
       const learned = learnedSections(state.products)
-      const at = new Date(START).toISOString()
+      const at = new Date(now()).toISOString()
       const op: ListOp = {
         kind: 'add',
         at,
@@ -87,18 +90,18 @@ function fakeServer(items: Item[] = []) {
         }
       })
     },
-    update: (id, patch) =>
-      change(
-        'update',
-        { kind: 'update', at: new Date(START).toISOString(), id, patch: patch as never },
-        (before): UpdateItemResponse => {
-          const item = state.items.find((i) => i.id === id) as Item
-          if (item.section !== before.find((i) => i.id === id)?.section) {
-            state.products = rememberCorrection(state.products, item, item.updatedAt)
-          }
-          return { revision: state.revision, item }
-        },
-      ),
+    update: (id, body) => {
+      // When it was done on the device; without it, when it arrives.
+      const { at = new Date(now()).toISOString(), ...patch } = body
+      return change('update', { kind: 'update', at, id, patch }, (before): UpdateItemResponse => {
+        state.updates.push(body)
+        const item = state.items.find((i) => i.id === id) as Item
+        if (item.section !== before.find((i) => i.id === id)?.section) {
+          state.products = rememberCorrection(state.products, item, item.updatedAt)
+        }
+        return { revision: state.revision, item }
+      })
+    },
     remove: (id) =>
       change(
         'remove',
@@ -123,12 +126,14 @@ function fakeServer(items: Item[] = []) {
 }
 
 function setup(items: Item[] = [], storage: KeyValueStorage | null = null) {
-  const server = fakeServer(items)
+  /** What time it is, for the device and for the server. */
+  const clock = { now: START }
+  const server = fakeServer(items, () => clock.now)
   let ids = 0
   const notify = vi.fn()
   const deps: Partial<ListDeps> = {
     api: server.api,
-    now: () => START,
+    now: () => clock.now,
     newId: () => `id-${++ids}`,
     notify,
     storage,
@@ -139,7 +144,7 @@ function setup(items: Item[] = [], storage: KeyValueStorage | null = null) {
     store.getState().reset()
     return createListStore(deps)
   }
-  return { server, store, notify, reopen }
+  return { server, store, notify, reopen, clock }
 }
 
 /** A change made elsewhere (Claude, another device) while this one was away. */
@@ -768,5 +773,123 @@ describe('the list kept on the device', () => {
     store.getState().open('ana')
     expect(store.getState()).toMatchObject({ account: 'ana', status: 'ready' })
     expect(rows(store.getState().items)).toEqual(['Pan'])
+  })
+})
+
+describe('when each change was made', () => {
+  const HOUR = 60 * 60_000
+  const iso = (offsetMs = 0) => new Date(START + offsetMs).toISOString()
+
+  const pan: Item = {
+    id: 'pan',
+    name: 'Pan',
+    quantity: '',
+    section: 'aisles',
+    boughtAt: null,
+    createdAt: iso(-HOUR),
+    updatedAt: iso(-HOUR),
+  }
+
+  it('sends when it was marked, not when it could be sent', async () => {
+    const { store, server, clock } = setup([pan])
+    await store.getState().load()
+    server.state.down = true
+    store.getState().toggle('pan')
+    await settle()
+    expect(server.state.updates).toEqual([])
+
+    clock.now = START + 5 * HOUR
+    server.state.down = false
+    store.getState().retry()
+    await settle()
+    expect(server.state.updates).toEqual([{ bought: true, at: iso() }])
+    expect(server.state.items).toMatchObject([{ boughtAt: iso(), updatedAt: iso() }])
+    // The answer of the server, on screen: the same time.
+    expect(store.getState()).toMatchObject({
+      queue: [],
+      base: { items: [{ boughtAt: iso() }] },
+      items: [{ boughtAt: iso() }],
+    })
+  })
+
+  it('sends marking and unmarking without a network as two changes, each with its time', async () => {
+    const { store, server, clock } = setup([pan])
+    await store.getState().load()
+    server.state.down = true
+    store.getState().toggle('pan')
+    clock.now = START + HOUR
+    store.getState().toggle('pan')
+    await settle()
+
+    clock.now = START + 5 * HOUR
+    server.state.down = false
+    store.getState().retry()
+    await settle()
+    expect(server.state.updates).toEqual([
+      { bought: true, at: iso() },
+      { bought: false, at: iso(HOUR) },
+    ])
+    expect(rows(server.state.items)).toEqual(['Pan'])
+    expect(rows(store.getState().items)).toEqual(['Pan'])
+  })
+
+  it('keeps each time when the app closes before sending', async () => {
+    const { store, server, reopen, clock } = setup([pan], memoryStorage())
+    store.getState().open('ana')
+    await settle()
+    server.state.down = true
+    store.getState().toggle('pan')
+    clock.now = START + HOUR
+    store.getState().toggle('pan')
+    clock.now = START + 2 * HOUR
+    store.getState().toggle('pan')
+    await settle()
+
+    clock.now = START + 8 * HOUR
+    server.state.down = false
+    const again = reopen()
+    again.getState().open('ana')
+    await settle()
+    expect(server.state.updates).toEqual([
+      { bought: true, at: iso() },
+      { bought: false, at: iso(HOUR) },
+      { bought: true, at: iso(2 * HOUR) },
+    ])
+    expect(server.state.items).toMatchObject([{ boughtAt: iso(2 * HOUR) }])
+    expect(again.getState()).toMatchObject({ queue: [], items: [{ boughtAt: iso(2 * HOUR) }] })
+  })
+
+  it('sends the time of what an older version of the app left waiting', async () => {
+    // As that version wrote it: this must keep being read.
+    const storage = memoryStorage({
+      'compras:v1:ana:list': { base: { revision: 0, items: [pan] }, products: [] },
+      'compras:v1:ana:outbox': [
+        { seq: 7, op: { kind: 'update', at: iso(), id: 'pan', patch: { bought: true } } },
+      ],
+    })
+    const { store, server, clock } = setup([pan], storage)
+    clock.now = START + 5 * HOUR
+    store.getState().open('ana')
+    await settle()
+    expect(server.state.updates).toEqual([{ bought: true, at: iso() }])
+    expect(store.getState()).toMatchObject({ queue: [], items: [{ boughtAt: iso() }] })
+    expect(storage.contents()['compras:v1:ana:outbox']).toEqual([])
+  })
+
+  it('sends when something was edited too', async () => {
+    const { store, server, clock } = setup([pan])
+    await store.getState().load()
+    server.state.down = true
+    store.getState().update('pan', { name: 'Pan de caja', quantity: '2', section: 'dairy' })
+    await settle()
+
+    clock.now = START + 5 * HOUR
+    server.state.down = false
+    store.getState().retry()
+    await settle()
+    expect(server.state.updates).toEqual([
+      { name: 'Pan de caja', quantity: '2', section: 'dairy', at: iso() },
+    ])
+    expect(store.getState().items).toMatchObject([{ name: 'Pan de caja', updatedAt: iso() }])
   })
 })

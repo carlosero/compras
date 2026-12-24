@@ -16,6 +16,7 @@ import type {
   OAuthClientResponse,
 } from '../shared/oauth'
 import type { ProductsResponse } from '../shared/products'
+import { TIME_ZONE_HEADER } from '../shared/timezone'
 import type { CreatedTokenResponse, TokensResponse } from '../shared/tokens'
 
 /** An API failure with a message that can be shown to the user as is. */
@@ -127,11 +128,25 @@ export const authApi = {
   logout: () => request<void>('POST', '/auth/logout'),
 }
 
+/**
+ * The time zone of the device, so a purchase counts on the day it was there.
+ * Read on every request: the phone can travel with the app open. A browser
+ * that does not say it must not stop the request (a change would be lost).
+ */
+function timeZoneHeader(): Record<string, string> {
+  try {
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions()
+    return timeZone ? { [TIME_ZONE_HEADER]: timeZone } : {}
+  } catch {
+    return {}
+  }
+}
+
 export const listApi = {
   /** The list, or null when it has not changed since `revision` (304). */
   async get(revision?: number): Promise<ListSnapshot | null> {
-    const headers: Record<string, string> =
-      revision === undefined ? {} : { 'if-none-match': `"${revision}"` }
+    const headers = timeZoneHeader()
+    if (revision !== undefined) headers['if-none-match'] = `"${revision}"`
     const res = await send('GET', '/list', undefined, { headers })
     if (res.status === 304) return null
     if (!res.ok) throw await failure(res, '/list')
@@ -139,7 +154,7 @@ export const listApi = {
   },
   add: (items: AddItemInput[]) => request<AddItemsResponse>('POST', '/items', { items }),
   update: (id: string, patch: UpdateItemBody) =>
-    request<UpdateItemResponse>('PATCH', `/items/${id}`, patch),
+    request<UpdateItemResponse>('PATCH', `/items/${id}`, patch, { headers: timeZoneHeader() }),
   remove: (id: string) => request<RemoveItemResponse>('DELETE', `/items/${id}`),
   clear: (scope: ClearScope) => request<ClearListResponse>('POST', '/list/clear', { scope }),
   /** What the list learned of the names it has had. */

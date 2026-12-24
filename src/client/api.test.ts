@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TIME_ZONE_HEADER } from '../shared/timezone'
 import { ApiError, listApi, REQUEST_TIMEOUT_MS, send } from './api'
+import { jsonResponse, mockApi } from './test/fetch'
 
 /** A fetch that never answers on its own, only when it is aborted. */
 function hangingFetch() {
@@ -15,6 +17,7 @@ function hangingFetch() {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -49,5 +52,88 @@ describe('requests to the server', () => {
     await expect(
       send('GET', '/list', undefined, { signal: late.signal }),
     ).rejects.not.toBeInstanceOf(ApiError)
+  })
+})
+
+describe('the time zone of the device', () => {
+  /** What the browser says its time zone is; undefined: it does not know. */
+  function deviceIn(timeZone: string | undefined) {
+    const options = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).resolvedOptions()
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+      ...options,
+      timeZone: timeZone as string,
+    })
+  }
+
+  const routes = {
+    'GET /api/list': () => jsonResponse({ revision: 0, items: [] }),
+    'POST /api/items': () => jsonResponse({ revision: 1, results: [] }),
+    'PATCH /api/items/:id': () => jsonResponse({ revision: 1, item: {} }),
+    'DELETE /api/items/:id': () => jsonResponse({ revision: 1 }),
+    'POST /api/list/clear': () => jsonResponse({ revision: 1, removed: 0 }),
+  }
+
+  it('goes when asking for the list and when changing an item', async () => {
+    deviceIn('America/New_York')
+    const { calls } = mockApi(routes)
+    await listApi.get()
+    await listApi.get(3)
+    await listApi.update('a', { bought: true })
+    expect(calls.map((call) => [call.key, call.headers[TIME_ZONE_HEADER]])).toEqual([
+      ['GET /api/list', 'America/New_York'],
+      ['GET /api/list', 'America/New_York'],
+      ['PATCH /api/items/a', 'America/New_York'],
+    ])
+    expect(calls.map((call) => call.headers['if-none-match'])).toEqual([
+      undefined,
+      '"3"',
+      undefined,
+    ])
+    // The body is only the change, and still JSON for the server.
+    expect(calls[2]).toMatchObject({
+      body: { bought: true },
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  it('is read on every request: the phone can travel', async () => {
+    const { calls } = mockApi(routes)
+    deviceIn('America/New_York')
+    await listApi.get()
+    await listApi.update('a', { bought: true })
+    deviceIn('Europe/Madrid')
+    await listApi.get()
+    await listApi.update('a', { bought: false })
+    expect(calls.map((call) => call.headers[TIME_ZONE_HEADER])).toEqual([
+      'America/New_York',
+      'America/New_York',
+      'Europe/Madrid',
+      'Europe/Madrid',
+    ])
+  })
+
+  it('is left out when the browser does not say it, and the request goes all the same', async () => {
+    const { calls } = mockApi(routes)
+    deviceIn(undefined)
+    await listApi.get(3)
+    await listApi.update('a', { bought: true })
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(() => {
+      throw new RangeError('Unsupported time zone')
+    })
+    await listApi.get(3)
+    await listApi.update('a', { bought: true })
+    expect(calls).toHaveLength(4)
+    for (const call of calls) expect(call.headers).not.toHaveProperty(TIME_ZONE_HEADER)
+    expect(calls[2]?.headers['if-none-match']).toBe('"3"')
+  })
+
+  it('does not go in the other changes', async () => {
+    deviceIn('America/New_York')
+    const { calls } = mockApi(routes)
+    await listApi.add([{ name: 'Pan' }])
+    await listApi.remove('a')
+    await listApi.clear('bought')
+    expect(calls).toHaveLength(3)
+    for (const call of calls) expect(call.headers).not.toHaveProperty(TIME_ZONE_HEADER)
   })
 })
