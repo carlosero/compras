@@ -12,6 +12,7 @@ import styles from './Connect.module.css'
 /** What a connected app can do: everything the MCP tools do. */
 const PERMISSIONS = [
   'Ver lo que falta y lo comprado',
+  'Ver el historial de lo que has comprado',
   'Añadir artículos',
   'Marcarlos como comprados',
   'Quitar artículos y vaciar la lista',

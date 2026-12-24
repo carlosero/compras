@@ -48,7 +48,7 @@ async function callTool<T>(
   return result
 }
 
-test('el MCP con un token personal: crearlo en Ajustes, las 5 herramientas cambian la lista en pantalla, y revocado ya no entra', async ({
+test('el MCP con un token personal: crearlo en Ajustes, las 6 herramientas ven y cambian la lista en pantalla, y revocado ya no entra', async ({
   page,
   request,
 }) => {
@@ -81,6 +81,7 @@ test('el MCP con un token personal: crearlo en Ajustes, las 5 herramientas cambi
     'clear_list',
     'list_items',
     'mark_bought',
+    'purchase_history',
     'remove_items',
   ])
 
@@ -150,6 +151,16 @@ test('el MCP con un token personal: crearlo en Ajustes, las 5 herramientas cambi
   await page.getByRole('button', { name: 'Comprado · 2' }).click()
   await expect(page.getByRole('checkbox', { name: 'Huevos, 1 docena' })).toBeChecked()
   await expect(page.getByRole('checkbox', { name: 'Queso' })).toBeChecked()
+
+  // purchase_history: what was just marked is there.
+  const history = await callTool<{ times: number; products: { name: string }[] }>(
+    request,
+    token,
+    'purchase_history',
+    { search: ['huevo'] },
+  )
+  expect(history.structuredContent.products.map((product) => product.name)).toContain('Huevos')
+  expect(history.structuredContent.times).toBeGreaterThanOrEqual(1)
 
   // remove_items: what is not there is said, and nothing else changes.
   const removed = await callTool<{ removed: string[]; notFound: string[] }>(

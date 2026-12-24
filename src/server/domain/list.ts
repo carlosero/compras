@@ -3,6 +3,7 @@ import {
   type AddItemEntry,
   type AddItemsResponse,
   type AddResult,
+  addItemSchema,
   type ClearListResponse,
   type ClearScope,
   type Item,
@@ -16,7 +17,7 @@ import {
 import { findItem, type ItemMatch } from '../../shared/match'
 import type { SectionId } from '../../shared/sections'
 import { classify } from '../../shared/sections/classify'
-import { itemKey } from '../../shared/text'
+import { isOnlyQuantity, itemKey, type ParsedEntry, parseEntry } from '../../shared/text'
 import type { Sql } from '../sql'
 import { Products } from './products'
 import { isBought, Purchases } from './purchases'
@@ -62,7 +63,8 @@ export type ByName<Outcome extends string> =
   | { ref: string; outcome: 'not_found' }
   | { ref: string; outcome: 'ambiguous'; candidates: Item[] }
 
-export type MarkOutcome = 'changed' | 'unchanged'
+/** `added`: it was not in the list, and now it is there, bought (see markByName). */
+export type MarkOutcome = 'changed' | 'unchanged' | 'added'
 
 export interface ByNameResponse<Outcome extends string> {
   revision: number
@@ -77,6 +79,37 @@ function unmatched(
   return match.kind === 'ambiguous'
     ? { ref, outcome: 'ambiguous', candidates: match.candidates }
     : { ref, outcome: 'not_found' }
+}
+
+const UUID = /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i
+
+/**
+ * The one item a text from outside names, with its quantity in front («2
+ * cafés»), or null. Several in one text are none: nothing tells «pan, café»
+ * from «arroz, 1 kg», and a purchase nobody made would stay in the history. A
+ * name has some letter, is more than a quantity, is not the id of an item that
+ * is gone, and the list would take it from the app too.
+ */
+function readOneItem(text: string): ParsedEntry | null {
+  const [entry, ...others] = parseEntry(text)
+  if (!entry || others.length > 0 || isOnlyQuantity(text)) return null
+  if (!/\p{L}/u.test(entry.name) || UUID.test(entry.name)) return null
+  return addItemSchema.safeParse(entry).success ? entry : null
+}
+
+/** If a text is the id or the whole name of an item, and not a part of its name. */
+function isWholeRef(item: Item, ref: string): boolean {
+  return item.id === ref.trim().toLowerCase() || itemKey(item.name) === itemKey(ref)
+}
+
+/** What a new item is made of. Without a time of arrival, it goes last. */
+interface NewItem {
+  id?: string
+  name: string
+  quantity: string
+  section: SectionId
+  boughtAt: string | null
+  createdAt?: string
 }
 
 /**
@@ -176,6 +209,46 @@ export class Lists {
   }
 
   /**
+   * What creates the items of one change, in a list with `count` items, the
+   * last one from `last`. Past 500 it throws ListFullError, which undoes the
+   * whole change.
+   */
+  private inserter(
+    tx: Sql,
+    listId: string,
+    now: string,
+    { count, last }: { count: number; last: string | null },
+  ): (entry: NewItem) => Promise<Item> {
+    let total = count
+    // The order of arrival: every new item comes at least a millisecond
+    // after the last one, whatever the clock says.
+    let nextArrival = Math.max(this.now(), last ? Date.parse(last) + 1 : 0)
+    return async (entry) => {
+      if (total >= MAX_ITEMS_PER_LIST) throw new ListFullError()
+      const [row] = await tx.query<ItemRow>(
+        `INSERT INTO items
+           (id, list_id, name, name_key, quantity, section, bought_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING ${COLUMNS}`,
+        [
+          entry.id ?? randomUUID(),
+          listId,
+          entry.name,
+          itemKey(entry.name),
+          entry.quantity,
+          entry.section,
+          entry.boughtAt,
+          entry.createdAt ?? new Date(nextArrival++).toISOString(),
+          now,
+        ],
+      )
+      if (!row) throw new Error('INSERT returned no item')
+      total++
+      return toItem(row)
+    }
+  }
+
+  /**
    * Adds several items in order. A name already in the list is not repeated
    * (see planAdd). A known id is a retry: it changes nothing. All or nothing:
    * past 500 items, none is added. An entry without a section goes where
@@ -195,12 +268,12 @@ export class Lists {
           'SELECT count(*)::int AS n, max(created_at) AS last FROM items WHERE list_id = $1',
           [listId],
         )
-        let count = Number(stats?.n ?? 0)
-        // The order of arrival: every new item comes at least a millisecond
-        // after the last one, whatever the clock says.
-        let nextArrival = Math.max(this.now(), stats?.last ? Date.parse(iso(stats.last)) + 1 : 0)
         let changed = false
         const now = this.timestamp()
+        const insert = this.inserter(tx, listId, now, {
+          count: Number(stats?.n ?? 0),
+          last: stats?.last ? iso(stats.last) : null,
+        })
         const results: AddResult[] = []
         // What the list learns from this change: added, or back to pending.
         const remembered: Item[] = []
@@ -245,32 +318,17 @@ export class Lists {
             continue
           }
 
-          if (count >= MAX_ITEMS_PER_LIST) throw new ListFullError()
-          const [row] = await tx.query<ItemRow>(
-            `INSERT INTO items
-               (id, list_id, name, name_key, quantity, section, bought_at, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-             RETURNING ${COLUMNS}`,
-            [
-              id ?? randomUUID(),
-              listId,
-              entry.name,
-              key,
-              entry.quantity ?? '',
-              entry.section ?? classify(entry.name, learned),
-              entry.boughtAt ? this.notAfterNow(entry.boughtAt) : null,
-              entry.createdAt
-                ? this.notAfterNow(entry.createdAt)
-                : new Date(nextArrival++).toISOString(),
-              now,
-            ],
-          )
-          if (!row) throw new Error('INSERT returned no item')
-          const item = toItem(row)
+          const item = await insert({
+            id,
+            name: entry.name,
+            quantity: entry.quantity ?? '',
+            section: entry.section ?? classify(entry.name, learned),
+            boughtAt: entry.boughtAt ? this.notAfterNow(entry.boughtAt) : null,
+            createdAt: entry.createdAt ? this.notAfterNow(entry.createdAt) : undefined,
+          })
           results.push({ item, outcome: 'added' })
           // «Deshacer» brings back what was there: it teaches nothing new.
           if (!entry.createdAt) remembered.push(item)
-          count++
           changed = true
         }
 
@@ -381,50 +439,98 @@ export class Lists {
    * Marks as bought (or back to pending) the items named, by name or id, all
    * in one change. A name that fits no item, or several, changes nothing and
    * comes back as such. An item named twice changes once.
+   *
+   * With `addMissing`, what was bought without being in the list is added to it
+   * already bought. One text, one item: a text that means no item is read
+   * without its quantity («2 cafés»), and that name is looked for again before
+   * adding it. One that fits several items, or that names no single item (see
+   * readOneItem), never adds or marks anything. All or nothing: past 500 items,
+   * nothing changes.
    */
   async markByName(
     listId: string,
     refs: string[],
     bought: boolean,
-  ): Promise<ByNameResponse<MarkOutcome>> {
-    const { revision, value } = await this.change(listId, async (tx, timeZone) => {
-      const items = await this.itemsOf(tx, listId)
-      const purchases = new Purchases(tx)
-      const done = new Map<string, { outcome: MarkOutcome; item: Item }>()
-      const results: ByName<MarkOutcome>[] = []
-      const now = this.timestamp()
-      for (const ref of refs) {
-        const match = findItem(items, ref)
-        if (match.kind !== 'found') {
-          results.push(unmatched(ref, match))
-          continue
-        }
-        let result = done.get(match.item.id)
-        if (!result) {
-          if ((match.item.boughtAt !== null) === bought) {
-            result = { outcome: 'unchanged', item: match.item }
-          } else {
+    { addMissing = false }: { addMissing?: boolean } = {},
+  ): Promise<ByNameResponse<MarkOutcome> | 'list_full'> {
+    try {
+      const { revision, value } = await this.change(listId, async (tx, timeZone) => {
+        const items = await this.itemsOf(tx, listId)
+        const products = new Products(tx)
+        const purchases = new Purchases(tx)
+        const done = new Map<string, { outcome: MarkOutcome; item: Item }>()
+        const results: ByName<MarkOutcome>[] = []
+        const now = this.timestamp()
+        const insert = this.inserter(tx, listId, now, {
+          count: items.length,
+          last: items.at(-1)?.createdAt ?? null,
+        })
+
+        const mark = async (current: Item) => {
+          const known = done.get(current.id)
+          if (known) return known
+          let result: { outcome: MarkOutcome; item: Item } = { outcome: 'unchanged', item: current }
+          if (isBought(current) !== bought) {
             const [row] = await tx.query<ItemRow>(
               `UPDATE items SET bought_at = $3, updated_at = $4
                WHERE list_id = $1 AND id = $2
                RETURNING ${COLUMNS}`,
-              [listId, match.item.id, bought ? now : null, now],
+              [listId, current.id, bought ? now : null, now],
             )
             if (!row) throw new Error('UPDATE returned no item')
             const item = toItem(row)
             if (isBought(item)) await purchases.bought(listId, item, timeZone, now)
-            else if (isBought(match.item)) await purchases.unmarked(listId, match.item, now)
+            else if (isBought(current)) await purchases.unmarked(listId, current, now)
             result = { outcome: 'changed', item }
           }
-          done.set(match.item.id, result)
+          done.set(current.id, result)
+          return result
         }
-        results.push({ ref, ...result })
-      }
-      const changed = [...done.values()].some((result) => result.outcome === 'changed')
-      if (changed && bought) await purchases.trim(listId)
-      return { changed, value: results }
-    })
-    return { revision, results: value }
+
+        // By key, apart from `items`: names are looked for in the list as it
+        // was, so «café molido» and «café» are two in whatever order they come.
+        const added = new Map<string, { outcome: MarkOutcome; item: Item }>()
+        const addBought = async ({ name, quantity }: ParsedEntry) => {
+          const key = itemKey(name)
+          const known = added.get(key)
+          if (known) return known
+          const section = classify(name, await products.sections(listId, [key]))
+          const item = await insert({ name, quantity, section, boughtAt: now })
+          if (isBought(item)) await purchases.bought(listId, item, timeZone, now)
+          await products.added(listId, item, now)
+          const result = { outcome: 'added' as const, item }
+          added.set(key, result)
+          return result
+        }
+
+        for (const ref of refs) {
+          let match = findItem(items, ref)
+          const entry = bought && addMissing ? readOneItem(ref) : null
+          if (entry && match.kind === 'not_found') match = findItem(items, entry.name)
+          // What does not name one item («pan, leche», «1 galón») is no part of
+          // a name either: it would mark «Pan de leche» or «Agua 1 galón».
+          if (bought && addMissing && !entry && match.kind === 'found') {
+            if (!isWholeRef(match.item, ref)) match = { kind: 'not_found' }
+          }
+          if (match.kind === 'found') {
+            results.push({ ref, ...(await mark(match.item)) })
+          } else if (entry && match.kind === 'not_found') {
+            results.push({ ref, ...(await addBought(entry)) })
+          } else {
+            results.push(unmatched(ref, match))
+          }
+        }
+        const changed =
+          added.size > 0 || [...done.values()].some((result) => result.outcome === 'changed')
+        if (added.size > 0) await products.trim(listId)
+        if (changed && bought) await purchases.trim(listId)
+        return { changed, value: results }
+      })
+      return { revision, results: value }
+    } catch (error) {
+      if (error instanceof ListFullError) return 'list_full'
+      throw error
+    }
   }
 
   /** Removes the items named, by name or id, all in one change (see markByName). */

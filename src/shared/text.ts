@@ -111,6 +111,30 @@ function isUnit(word: string | undefined): word is string {
   return word !== undefined && UNITS.has(itemKey(word))
 }
 
+/** «2», «dos», «500g», «2x», «x2», as plainText leaves them. */
+function isAmount(word: string): boolean {
+  if (Object.hasOwn(NUMBER_WORDS, word) || /^x?\p{N}+$/u.test(word)) return true
+  const suffix = word.match(/^\p{N}+(\p{L}+)$/u)?.[1]
+  return suffix === 'x' || isUnit(suffix)
+}
+
+/**
+ * If a text says how much and not what: «1 kg», «media docena», «2 kg de». A
+ * unit without a number is a product («bolsas»), and so is a half without a
+ * unit («half & half»).
+ */
+export function isOnlyQuantity(text: string): boolean {
+  // «un kilo y medio»: the half goes after the unit.
+  const plain = plainText(text).replace(/ y medi[oa](?= |$)/g, ' 1')
+  const words = plain.split(' ')
+  let hasAmount = false
+  for (const [i, word] of words.entries()) {
+    if (isAmount(word) || (HALF_WORDS.has(word) && isUnit(words[i + 1]))) hasAmount = true
+    else if (!isUnit(word) && !/^(de|of|x)$/.test(word)) return false
+  }
+  return hasAmount
+}
+
 /** Words after the quantity, without a leading «de» or «of». */
 function nameAfter(words: string[]): string {
   const [first, ...rest] = words

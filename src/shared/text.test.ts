@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanName, itemKey, type ParsedEntry, parseEntry, plainText } from './text'
+import { cleanName, isOnlyQuantity, itemKey, type ParsedEntry, parseEntry, plainText } from './text'
 
 describe('parseEntry', () => {
   const one = (name: string, quantity = ''): ParsedEntry[] => [{ name, quantity }]
@@ -90,6 +90,63 @@ describe('parseEntry', () => {
     expect(entry?.name).toHaveLength(79)
     const [x] = parseEntry(`pan x${'9'.repeat(40)}`)
     expect(x?.quantity).toHaveLength(30)
+  })
+})
+
+describe('isOnlyQuantity', () => {
+  it.each([
+    '1 kg',
+    '1,5 kg',
+    '1/2 kg',
+    '1 1/2 kg',
+    '½ kilo',
+    '500g',
+    '2',
+    'dos',
+    'una docena',
+    'a dozen',
+    'media docena',
+    'medio kilo',
+    'un kilo y medio',
+    'docena y media',
+    '2 kg de',
+    '2 lbs of',
+    'media docena de',
+    '(1 galón)',
+    '2 bolsas',
+    '2x bolsas',
+    'bolsas x3',
+    'bolsas x 3',
+  ])('%j says how much and not what', (text) => {
+    expect(isOnlyQuantity(text)).toBe(true)
+  })
+
+  it.each([
+    // A unit without a number is a product.
+    'bolsas',
+    'Docena',
+    'caja de',
+    // With a name, wherever it is
+    '1 kg de arroz',
+    'arroz 1 kg',
+    'un kilo y medio de carne',
+    'una lechuga',
+    '2 cafés',
+    '2 bolsas de basura',
+    'Leche 2%',
+    // Products made of numbers and halves
+    '7up',
+    'media crema',
+    '1 media',
+    'half & half',
+    '2 half and half',
+    '1 carton of half and half',
+    // A word that every object has is not a number.
+    'constructor',
+    '¡!',
+    '',
+  ])('%j does not', (text) => {
+    expect(isOnlyQuantity(text)).toBe(false)
   })
 })
 

@@ -6,6 +6,7 @@ import {
 import { type Context, Hono } from 'hono'
 import type { ApiErrorBody } from '../../shared/api'
 import type { SessionUser } from '../domain/accounts'
+import type { History } from '../domain/history'
 import type { Lists } from '../domain/list'
 import type { OAuthStore } from '../domain/oauth'
 import type { PersonalTokens } from '../domain/tokens'
@@ -20,6 +21,7 @@ export interface McpDeps {
   /** The public address (APP_URL): its host is the one /mcp answers, with localhost. */
   appUrl: string
   lists: Lists
+  history: History
   tokens: PersonalTokens
   oauth: OAuthStore
   limiter: TokenBuckets
@@ -62,7 +64,12 @@ export function mcpRoutes(deps: McpDeps): Hono {
   const resourceMetadata = `${deps.appUrl}/.well-known/oauth-protected-resource`
 
   const handler = createMcpHandler(
-    ({ authInfo }) => createMcpServer(accountOf(authInfo), { lists: deps.lists }),
+    ({ authInfo }) =>
+      createMcpServer(accountOf(authInfo), {
+        lists: deps.lists,
+        history: deps.history,
+        now: deps.now,
+      }),
     {
       maxRequestBodySize: deps.maxBodyBytes,
       // Nothing is ever published here (the tools never change, and the

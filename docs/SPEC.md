@@ -7,7 +7,7 @@
 
 compras es una lista de compras personal. Escribes lo que hace falta («leche», «2 aguacates», «pechuga de pollo») y la lista lo ordena sola por secciones de la tienda: **Produce**, **Dairy**, **Carnes** y **Pasillos**. En la tienda vas tocando lo que ya echaste al carrito.
 
-Se instala como app desde Chrome (en el ordenador y en el teléfono), aguanta la mala señal dentro de la tienda y también se maneja hablando con Claude, a través de su servidor MCP: «añade huevos y café», «¿qué me falta de Dairy?», «ya compré la leche», «vacía la lista».
+Se instala como app desde Chrome (en el ordenador y en el teléfono), aguanta la mala señal dentro de la tienda y también se maneja hablando con Claude, a través de su servidor MCP: «añade huevos y café», «¿qué me falta de Dairy?», «ya compré la leche», «¿cuánto café compré este mes?», «vacía la lista».
 
 Cada persona tiene su cuenta (correo y contraseña) y su lista. Vive en el servidor del dueño (Coolify), en https://compras.carlosero.dev.
 
@@ -106,7 +106,7 @@ Mover un artículo de sección le enseña a la lista: la próxima vez irá direc
 
 ### Conectar una app (`/conectar`)
 
-Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadir, marcar y borrar artículos». Botones «Permitir» y «Cancelar», y con qué cuenta entraste. Si no hay sesión, primero «Entrar» y luego vuelve aquí.
+Cuando Claude pide acceso: «Claude quiere usar tu lista de compras» y lo que podrá hacer: ver lo que falta y lo comprado, ver el historial de lo que has comprado, añadir artículos, marcarlos como comprados, y quitar artículos y vaciar la lista. Botones «Permitir» y «Cancelar», y con qué cuenta entraste. Si no hay sesión, primero «Entrar» y luego vuelve aquí.
 
 ## Con Claude (MCP)
 
@@ -114,12 +114,13 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 |---|---|---|
 | `list_items` | lo que hay en la lista: solo lo pendiente (por defecto); lo comprado o todo, solo si lo preguntas; entera o de una sección | «¿qué me falta?», «¿qué falta de Dairy?» |
 | `add_items` | añade uno o varios, con cantidad y sección opcionales (si no, la automática) | «añade huevos, café y 2 aguacates» |
-| `mark_bought` | marca como comprados, o los devuelve a pendientes | «ya compré la leche y el pan» |
+| `mark_bought` | marca como comprados, o los devuelve a pendientes; lo que ya compraste sin tenerlo en la lista, lo apunta como comprado | «ya compré la leche y el pan», «compré café» |
 | `remove_items` | quita artículos concretos | «quita el cilantro» |
 | `clear_list` | quita lo comprado o vacía la lista entera | «limpia lo comprado», «vacía la lista» |
+| `purchase_history` | consulta el historial, sin cambiar nada: lo más comprado de un periodo (por defecto, este mes) o el detalle de un producto (por defecto, en todo el historial) | «¿qué fue lo que más compré en noviembre?», «¿cada cuánto compro mantequilla?» |
 
-- Claude se refiere a los artículos por su nombre (sin importar mayúsculas, acentos ni plurales). Basta con parte del nombre si solo un artículo la tiene («cilantro» para «Cilantro fresco»). Si un nombre no está o es ambiguo, la herramienta no cambia nada de eso y lo dice, con los candidatos.
-- Claude no menciona lo comprado si no le preguntas por ello: al añadir algo que estaba comprado, vuelve a pendiente y la respuesta solo dice que se añadió.
+- Claude se refiere a los artículos por su nombre (sin importar mayúsculas, acentos ni plurales). Basta con parte del nombre si solo un artículo la tiene («cilantro» para «Cilantro fresco»). Si un nombre no está o es ambiguo, la herramienta no cambia nada de eso y lo dice, con los candidatos. La única excepción es lo que dices que ya compraste sin que estuviera en la lista (ver «Historial de compras»); un nombre ambiguo no se apunta nunca.
+- Claude no menciona lo comprado ni el historial si no le preguntas por ello: al añadir algo que estaba comprado, vuelve a pendiente y la respuesta solo dice que se añadió.
 - Lo que hace Claude aparece solo en la app abierta en unos segundos.
 - Se conecta con OAuth desde Claude en la web, el escritorio y el teléfono (conector personalizado), o con un token personal desde Claude Code.
 
@@ -132,8 +133,17 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras: ver, añadi
 
 ## Historial de compras
 
-Cada vez que marcas algo como comprado, en la app o a través de Claude, queda guardada una compra: qué, cuánto, de qué sección y cuándo. Por ahora solo se guarda; todavía no se puede consultar.
+Cada vez que marcas algo como comprado, en la app o a través de Claude, queda guardada una compra: qué, cuánto, de qué sección y cuándo. Para consultarlo, pregúntale a Claude:
 
+- **Lo más comprado de un periodo** («¿qué fue lo que más compré en noviembre?»): este mes si no dices otro, un mes cualquiera o de un día a otro. De cada producto, su sección, cuántas veces, la última y cada cuánto. En un empate va primero lo comprado más recientemente.
+- **Un producto** («¿cuánto café compré este mes?»): en todo el historial o en un periodo. Junta todos los nombres que llevan esa palabra («Café» y «Café molido»), sin importar mayúsculas, acentos ni plurales; también puede juntar varias palabras, como «café» y «coffee». Si son varios, da de cada uno las veces, la última y cada cuánto, y después el total de todos juntos: «Mantequilla» y «Mantequilla de maní» no son lo mismo. Da también las veces por mes (hasta 12 meses) y las últimas compras con su día y su cantidad.
+- **Se cuentan veces, no unidades.** Cada compra vale 1, aunque fueran «3 bolsas»: la cantidad es texto libre y solo se muestra.
+- **Cada cuánto** es el promedio de días entre las compras de los últimos 12 meses, sea cual sea el periodo por el que preguntes: va de la primera a la última y no dice que se siga comprando a ese ritmo. Hace falta haberlo comprado en tres días distintos: dos compras el mismo día cuentan aquí como una.
+- Si la respuesta no cabe entera (más de 30 productos o de 50 compras), dice cuánto quedó fuera.
+
+Y así se guarda:
+
+- **«Compré café» cuenta aunque no estuviera en la lista.** Claude lo apunta ya comprado: queda en «Comprado» y en el historial, en la sección que le toca y con su cantidad si la dices («compré 2 cafés»). Si el nombre coincide con varios artículos de la lista, o no queda claro que sea un solo artículo («arroz, 1 kg», «una docena»), no apunta nada y lo dice.
 - **Se corrige durante 12 horas.** Si desmarcas algo antes, fue un error y esa compra se borra; si cambias su nombre, su cantidad o su sección mientras sigue comprado, la compra cambia también. Pasadas las 12 horas el historial se queda como está: desmarcar es que hace falta otra vez.
 - **Limpiar la lista no lo toca.** Volver a añadir algo comprado, «Borrar», «Quitar comprados» y «Vaciar la lista» dejan sus compras guardadas, y «Deshacer» no las repite.
 - **Cuenta la hora del toque.** Lo que marcas sin señal queda con la hora en que lo tocaste, no con la hora en que se envía.

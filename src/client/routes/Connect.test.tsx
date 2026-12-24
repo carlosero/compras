@@ -75,6 +75,7 @@ describe('Conectar', () => {
         .map((item) => item.textContent),
     ).toEqual([
       'Ver lo que falta y lo comprado',
+      'Ver el historial de lo que has comprado',
       'Añadir artículos',
       'Marcarlos como comprados',
       'Quitar artículos y vaciar la lista',

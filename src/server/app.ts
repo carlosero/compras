@@ -5,6 +5,7 @@ import { APP_VERSION } from '../shared/version'
 import { BCRYPT_COST } from './auth'
 import type { ServerConfig } from './config'
 import { Accounts } from './domain/accounts'
+import { History } from './domain/history'
 import { Lists } from './domain/list'
 import { OAuthStore } from './domain/oauth'
 import { Products } from './domain/products'
@@ -43,6 +44,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   const now = deps.now ?? Date.now
   const accounts = new Accounts(sql, now)
   const lists = new Lists(sql, now)
+  const history = new History(sql, now)
   const products = new Products(sql)
   const tokens = new PersonalTokens(sql, now)
   const oauth = new OAuthStore(sql, now)
@@ -143,6 +145,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     mcpRoutes({
       appUrl: config.appUrl,
       lists,
+      history,
       tokens,
       oauth,
       limiter: deps.mcpLimiter ?? new TokenBuckets(MCP_RATE_LIMIT),

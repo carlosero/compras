@@ -156,6 +156,7 @@ test('un cliente se conecta con OAuth: registro, entrar, Permitir, token y /mcp'
     'clear_list',
     'list_items',
     'mark_bought',
+    'purchase_history',
     'remove_items',
   ])
 
