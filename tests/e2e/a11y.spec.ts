@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, type Page, test } from '@playwright/test'
-import { login } from './helpers'
+import { login, serverItems } from './helpers'
 
 /** Serious and critical problems that axe finds on the page as it is now. */
 async function seriousViolations(page: Page): Promise<string[]> {
@@ -39,7 +39,7 @@ for (const { scheme, name } of SCHEMES) {
     test.describe(`accesibilidad en modo ${name}, ${screen.name}`, () => {
       test.use({ viewport: screen.viewport })
 
-      test('Entrar, Crear cuenta, la lista, la ficha, los atajos, Ajustes y Conectar, sin infracciones serias', async ({
+      test('Entrar, Crear cuenta, la lista, la ficha, los atajos, el historial, Ajustes y Conectar, sin infracciones serias', async ({
         page,
       }) => {
         // Without motion, axe never measures a dialog halfway through its fade-in.
@@ -94,6 +94,40 @@ for (const { scheme, name } of SCHEMES) {
         await page.getByRole('checkbox', { name: 'Café' }).focus()
         await page.keyboard.press('Delete')
         await expect(page.getByRole('button', { name: 'Deshacer' })).toBeVisible()
+        expect(await seriousViolations(page)).toEqual([])
+
+        // «Historial»: this month with what was marked, a product, and a search with several names and with none.
+        await page.goto('/historial')
+        const bread = page.getByRole('link', { name: /^Pan \d+ (vez|veces), / })
+        await expect(bread).toBeVisible()
+        expect(await seriousViolations(page)).toEqual([])
+        await bread.click()
+        await expect(page.getByRole('heading', { name: 'Pan', level: 1 })).toBeVisible()
+        await expect(page.getByRole('region', { name: 'Cada compra' })).toBeVisible()
+        expect(await seriousViolations(page)).toEqual([])
+        // A search that adds up several names.
+        const headers = { origin: new URL(page.url()).origin }
+        const added = await page.request.post('/api/items', {
+          data: { items: [{ name: 'Pan de ajo' }] },
+          headers,
+        })
+        expect(added.ok()).toBe(true)
+        const garlic = (await serverItems(page)).find((item) => item.name === 'Pan de ajo')
+        const marked = await page.request.patch(`/api/items/${garlic?.id}`, {
+          data: { bought: true },
+          headers,
+        })
+        expect(marked.ok()).toBe(true)
+        const search = page.getByLabel('Buscar un producto')
+        await search.fill('pan')
+        await search.press('Enter')
+        await expect(page.getByRole('region', { name: 'Uno por uno' })).toBeVisible()
+        expect(await seriousViolations(page)).toEqual([])
+        await search.fill('dragón')
+        await search.press('Enter')
+        await expect(
+          page.getByRole('heading', { name: 'No hay compras con «dragón»' }),
+        ).toBeVisible()
         expect(await seriousViolations(page)).toEqual([])
 
         await page.goto('/ajustes')

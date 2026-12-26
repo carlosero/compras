@@ -284,6 +284,7 @@ export function List() {
             ...(finePointer()
               ? [{ label: 'Atajos de teclado', onSelect: () => setHelpOpen(true) }]
               : []),
+            { label: 'Historial', onSelect: () => navigate('/historial') },
             { label: 'Ajustes', onSelect: () => navigate('/ajustes') },
             { label: 'Salir', onSelect: () => void logout() },
           ]}

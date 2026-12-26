@@ -8,8 +8,10 @@ import {
   MIN_DAYS_FOR_AVERAGE,
   monthLabel,
   monthOf,
+  monthQuerySchema,
   monthSchema,
   periodOf,
+  productQuerySchema,
   yearBefore,
 } from './purchases'
 
@@ -67,6 +69,50 @@ describe('monthSchema', () => {
   ])('does not take %s, and says it once', (_what, value) => {
     const messages = monthSchema.safeParse(value).error?.issues.map((issue) => issue.message)
     expect(messages).toEqual(['El mes no es válido: escríbelo como AAAA-MM, entre 2000 y 2100.'])
+  })
+})
+
+describe('monthQuerySchema', () => {
+  it('takes a month, or none for the current one', () => {
+    expect(monthQuerySchema.parse({ month: '2026-11' })).toEqual({ month: '2026-11' })
+    expect(monthQuerySchema.parse({})).toEqual({})
+  })
+
+  it.each(['2026-13', ''])('does not take «%s»', (month) => {
+    const messages = monthQuerySchema.safeParse({ month }).error?.issues.map((i) => i.message)
+    expect(messages).toEqual(['El mes no es válido: escríbelo como AAAA-MM, entre 2000 y 2100.'])
+  })
+})
+
+describe('productQuerySchema', () => {
+  const NO_WORDS = 'El texto necesita alguna letra o número.'
+  const TOO_LONG = 'El texto puede tener como mucho 80 caracteres.'
+  const ONLY_ONE = 'Indica un producto con «name» o un texto con «search», solo uno de los dos.'
+
+  it.each([
+    ['a name', { name: 'Café molido' }, { name: 'Café molido' }],
+    ['a text', { search: 'café' }, { search: 'café' }],
+    ['a number', { search: '7' }, { search: '7' }],
+    ['80 characters', { name: 'a'.repeat(80) }, { name: 'a'.repeat(80) }],
+    ['spaces that do not count', { search: `  a${' '.repeat(80)}b ` }, { search: 'a b' }],
+  ])('takes %s', (_what, query, expected) => {
+    // Strict: the one that was not asked for is not there, not even undefined.
+    expect(productQuerySchema.parse(query)).toStrictEqual(expected)
+  })
+
+  it.each([
+    ['none', {}, ONLY_ONE],
+    ['both', { name: 'Café', search: 'café' }, ONLY_ONE],
+    ['an empty name', { name: '' }, NO_WORDS],
+    ['an empty text', { search: '' }, NO_WORDS],
+    ['only spaces', { search: '   ' }, NO_WORDS],
+    ['only signs', { name: '¿?' }, NO_WORDS],
+    ['a name of 81 characters', { name: 'a'.repeat(81) }, TOO_LONG],
+    ['a text of 81 characters', { search: 'a'.repeat(81) }, TOO_LONG],
+    ['something that is not text', { name: 7 }, 'El texto no es válido.'],
+  ])('does not take %s, and says it once', (_what, query, message) => {
+    const messages = productQuerySchema.safeParse(query).error?.issues.map((i) => i.message)
+    expect(messages).toEqual([message])
   })
 })
 

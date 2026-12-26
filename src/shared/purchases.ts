@@ -3,7 +3,9 @@
 // «2026-11», already in the time zone of the list: here there are no time
 // zones, and all the arithmetic is in UTC or with integers.
 
+import { ITEM_NAME_MAX } from './item'
 import type { SectionId } from './sections'
+import { collapse, itemKey } from './text'
 import { z } from './zod'
 
 const MONTH_MESSAGE = 'El mes no es válido: escríbelo como AAAA-MM, entre 2000 y 2100.'
@@ -66,6 +68,55 @@ export interface ProductHistory {
   /** The last ones, newest first; `times` says how many there are in all. */
   purchases: PurchaseEntry[]
 }
+
+/** The purchases that the detail of a product brings, at most. */
+export const MAX_PRODUCT_PURCHASES = 200
+
+/** GET /api/purchases */
+export interface MonthHistoryResponse extends PeriodSummary {
+  /** The one answered. */
+  month: string
+  /** The one of today, in the time zone of the list. */
+  currentMonth: string
+  /** The one of the first purchase; null: there is no history yet. */
+  firstMonth: string | null
+}
+
+/** GET /api/purchases/product */
+export interface ProductHistoryResponse extends ProductHistory {
+  /** In the time zone of the list. */
+  today: string
+}
+
+/** The query of GET /api/purchases; without a month, the current one. */
+export const monthQuerySchema = z.object({ month: monthSchema.optional() })
+
+const ONE_QUERY_MESSAGE =
+  'Indica un producto con «name» o un texto con «search», solo uno de los dos.'
+
+// As long as the name of an item, so every product can be asked for.
+const productTextSchema = z
+  .string('El texto no es válido.')
+  .transform(collapse)
+  .pipe(
+    z
+      .string()
+      .max(ITEM_NAME_MAX, `El texto puede tener como mucho ${ITEM_NAME_MAX} caracteres.`)
+      .refine((text) => itemKey(text).length > 0, 'El texto necesita alguna letra o número.'),
+  )
+
+/**
+ * The query of GET /api/purchases/product: one product by its name, or all
+ * the ones that have the words of a text. What comes out has only one of them.
+ */
+export const productQuerySchema = z
+  .object({ name: productTextSchema.optional(), search: productTextSchema.optional() })
+  .transform(({ name, search }, ctx): { name: string } | { search: string } => {
+    if (name !== undefined && search === undefined) return { name }
+    if (search !== undefined && name === undefined) return { search }
+    ctx.issues.push({ code: 'custom', message: ONE_QUERY_MESSAGE, input: { name, search } })
+    return z.NEVER
+  })
 
 const pad = (value: number, length: number) => String(value).padStart(length, '0')
 

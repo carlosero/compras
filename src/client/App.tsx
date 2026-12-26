@@ -3,6 +3,7 @@ import { Redirect, Route, Switch, useLocation } from 'wouter'
 import { setUnauthorizedHandler } from './api'
 import { useList } from './list/store'
 import { Connect } from './routes/Connect'
+import { History } from './routes/History'
 import { List } from './routes/List'
 import { Login } from './routes/Login'
 import { LoginForm } from './routes/LoginForm'
@@ -106,6 +107,9 @@ function PrivateRoutes() {
     <Switch>
       <Route path="/">
         <List />
+      </Route>
+      <Route path="/historial">
+        <History />
       </Route>
       <Route path="/ajustes">
         <Settings />

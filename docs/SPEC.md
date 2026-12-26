@@ -84,10 +84,43 @@ Mover un artículo de sección le enseña a la lista: la próxima vez irá direc
 - **⋯ en la fila** abre la ficha del artículo (hoja inferior en el teléfono, diálogo en el ordenador): nombre, cantidad, sección (cuatro botones) y «Borrar». Cambiar la sección enseña a la lista.
 - **Borrar** quita el artículo y muestra «Borrado · Deshacer» durante 5 segundos.
 - **Quitar comprados** borra todo lo comprado, con «Deshacer» igual que al borrar.
-- **Menú ⋯** de arriba: «Vaciar la lista» (con confirmación: borra pendientes y comprados), «Ajustes» y «Salir».
+- **Menú ⋯** de arriba: «Vaciar la lista» (con confirmación: borra pendientes y comprados), «Historial», «Ajustes» y «Salir».
 - **Lista vacía:** invita a añadir lo primero y recuerda que también puedes pedírselo a Claude.
 - Un aviso discreto bajo la cabecera cuando hace falta: «Sin conexión», «Sin conexión · 3 cambios por enviar», «Enviando…», «Nueva versión · Actualizar».
 - **Con el teclado** (en el ordenador): `/` o `N` lleva a «Añadir…»; las flechas arriba y abajo recorren la lista; Espacio marca o desmarca; `E` abre la ficha; Supr (o ⌫) borra, con «Deshacer»; `?` muestra los atajos (también en el menú ⋯ cuando hay ratón o trackpad). Ninguna tecla suelta actúa mientras escribes en un campo, con un diálogo o un menú abierto, ni con Ctrl, Cmd o Alt.
+
+### Historial (`/historial`)
+
+Lo que más compras cada mes y, al tocar un producto, cuándo lo compraste y cada cuánto. Qué cuenta como compra y cómo se calcula está en «Historial de compras».
+
+```
+┌─────────────────────────────────────┐
+│ ‹ Lista                             │
+│ Historial                           │
+│ ┌─────────────────────────────┐     │
+│ │ Buscar un producto          │  ⌕  │
+│ └─────────────────────────────┘     │
+│ ‹         Noviembre 2026          › │
+│       23 productos · 41 compras     │
+│ LO QUE MÁS COMPRASTE                │
+│   Leche        ██████████         6 │
+│                cada 5 días          │
+│   Huevos       ███████            4 │
+│                cada 8 días          │
+│   Café         ███                2 │
+│                la última, el 3 de…  │
+│   Ver los 23                        │
+└─────────────────────────────────────┘
+```
+
+- **El mes:** abre en el actual. Las flechas van de mes en mes, entre el de la primera compra y el actual. Arriba, cuántos productos distintos y cuántas compras.
+- **Lo que más compraste:** por veces y, a igualdad, lo comprado más recientemente primero. Cada fila lleva una barra del color de su sección, las veces y cada cuánto; si aún no hay para un promedio, la última vez o, en un mes pasado, la última de ese mes («la última, el 3 de noviembre»). Salen los 10 primeros y «Ver los N» muestra el resto. Una nota al pie recuerda que cada cuánto es el promedio de los últimos 12 meses hasta hoy, también al mirar un mes antiguo.
+- **Un producto** (al tocar su fila): su sección, las veces en total, cada cuánto, la última vez, las veces por mes de los últimos 12 meses (sin los anteriores a la primera compra de la lista: antes no se guardaba nada) y cada compra con su día y su cantidad (las 200 últimas; si hay más, lo dice). Al volver, sigues en el mes y en la fila donde estabas.
+- **Buscar un producto:** una o varias palabras enteras de su nombre, sin importar mayúsculas, acentos ni plurales, en todo el historial. Abre ese mismo detalle. Si son varios productos, las cifras son de todos juntos y lo dice; debajo salen uno por uno, y al tocar uno se ven solo las suyas.
+- **Sin nada que mostrar:** si aún no hay historial, explica que lo que marques como comprado en la lista aparecerá aquí. Un mes sin compras y una búsqueda sin resultados también lo dicen. Con cambios de la lista por enviar no dice que no hay historial: «Todavía no hay compras este mes, sin contar lo que falta por enviar».
+- **Sin conexión:** «El historial necesita señal. La lista sigue funcionando sin ella», con «Reintentar»; al volver la señal se recupera solo.
+- **Lo marcado en la lista que aún no se envió** se envía también desde aquí y luego sale en el historial. Mientras tanto lo dice igual que la lista: «Sin conexión · 2 cambios por enviar», «Enviando…».
+- Al volver a la app o al volver la señal, se pone al día lo que se está viendo.
 
 ### En todas las pantallas
 
@@ -130,16 +163,17 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras» y lo que p
 - Marcar, añadir, editar y borrar funcionan sin conexión: los cambios esperan en el teléfono (aunque se cierre la app) y se envían solos al volver la señal.
 - Si mientras tanto la lista cambió en otro sitio (por ejemplo, Claude añadió algo), se juntan las dos cosas; si los dos tocaron el mismo artículo, gana el último cambio.
 - Con conexión y la app a la vista, la lista se actualiza sola.
+- El historial sí necesita señal: no se guarda en el teléfono. Lo que marques sin ella entra en él al enviarse.
 
 ## Historial de compras
 
-Cada vez que marcas algo como comprado, en la app o a través de Claude, queda guardada una compra: qué, cuánto, de qué sección y cuándo. Para consultarlo, pregúntale a Claude:
+Cada vez que marcas algo como comprado, en la app o a través de Claude, queda guardada una compra: qué, cuánto, de qué sección y cuándo. Se consulta en la app, en «Historial» (ver «Pantallas»), o preguntándole a Claude:
 
 - **Lo más comprado de un periodo** («¿qué fue lo que más compré en noviembre?»): este mes si no dices otro, un mes cualquiera o de un día a otro. De cada producto, su sección, cuántas veces, la última y cada cuánto. En un empate va primero lo comprado más recientemente.
 - **Un producto** («¿cuánto café compré este mes?»): en todo el historial o en un periodo. Junta todos los nombres que llevan esa palabra («Café» y «Café molido»), sin importar mayúsculas, acentos ni plurales; también puede juntar varias palabras, como «café» y «coffee». Si son varios, da de cada uno las veces, la última y cada cuánto, y después el total de todos juntos: «Mantequilla» y «Mantequilla de maní» no son lo mismo. Da también las veces por mes (hasta 12 meses) y las últimas compras con su día y su cantidad.
 - **Se cuentan veces, no unidades.** Cada compra vale 1, aunque fueran «3 bolsas»: la cantidad es texto libre y solo se muestra.
 - **Cada cuánto** es el promedio de días entre las compras de los últimos 12 meses, sea cual sea el periodo por el que preguntes: va de la primera a la última y no dice que se siga comprando a ese ritmo. Hace falta haberlo comprado en tres días distintos: dos compras el mismo día cuentan aquí como una.
-- Si la respuesta no cabe entera (más de 30 productos o de 50 compras), dice cuánto quedó fuera.
+- Si la respuesta de Claude no cabe entera (más de 30 productos o de 50 compras), dice cuánto quedó fuera.
 
 Y así se guarda:
 

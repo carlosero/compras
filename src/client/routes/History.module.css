@@ -1,0 +1,328 @@
+/*
+ * «Historial»: what it has of its own. The page, its cards and its rows are the
+ * ones of Settings.module.css; the field and the states, the ones of List.module.css.
+ */
+
+/* A name can have 80 characters without a space. */
+.wrap {
+  overflow-wrap: anywhere;
+}
+
+/* What the list has not sent yet: the notice is the one of its screen. */
+
+.waiting > p {
+  margin-top: 10px;
+}
+
+/* Most changes are sent at once: without this, the page would jump on every visit. */
+.waiting > .onItsWay {
+  animation: hold 600ms step-end;
+}
+
+@keyframes hold {
+  from {
+    visibility: hidden;
+    height: 0;
+    margin-block: 0;
+    padding-block: 0;
+  }
+}
+
+/* Search */
+
+.search {
+  position: relative;
+  margin: 12px 12px 0;
+}
+
+.searchError {
+  margin: 6px 8px 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+/* The month and its arrows */
+
+.monthNav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 14px 12px 0;
+}
+
+.monthTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xl);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  text-align: center;
+}
+
+.arrow {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.arrow:hover {
+  background: var(--surface-2);
+}
+
+.arrow[aria-disabled="true"] {
+  background: transparent;
+  color: var(--ink-3);
+  opacity: 0.45;
+  cursor: default;
+}
+
+.summary {
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  text-align: center;
+}
+
+.nothing {
+  padding: 40px 36px 0;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  text-align: center;
+}
+
+/*
+ * While another month comes, the one before stays in its place. It only fades,
+ * with the spinner over it, if the answer takes a moment: most do not.
+ */
+.ranking {
+  position: relative;
+}
+
+.ranking[aria-busy="true"] > * {
+  opacity: 0.4;
+  transition: opacity var(--duration-base) var(--ease-out) 200ms;
+}
+
+.ranking[aria-busy="true"]::before {
+  content: "";
+  position: absolute;
+  top: 88px;
+  left: calc(50% - 14px);
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation:
+    wait 200ms step-end,
+    spin 0.8s linear infinite;
+}
+
+@keyframes wait {
+  from {
+    visibility: hidden;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* A product of the month: its name, its bar and its times; how often, under the bar. */
+
+.product {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) auto;
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: var(--space-3);
+  row-gap: 3px;
+  min-height: 62px;
+  padding: 10px 16px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.productName {
+  grid-row: 1 / 3;
+  align-self: center;
+  font-size: var(--text-base);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+.track {
+  display: block;
+  align-self: center;
+  min-width: 0;
+}
+
+.bar {
+  display: block;
+  min-width: 4px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--c, var(--accent));
+}
+
+.times {
+  min-width: 2ch;
+  font-size: var(--text-base);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  text-align: right;
+}
+
+.often {
+  grid-column: 2 / 4;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.all {
+  width: 100%;
+  min-height: var(--row-height);
+  padding: 0 16px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--text-md);
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* A product, or several added up */
+
+.subtitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 20px 0;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 14px 16px;
+}
+
+.fact + .fact {
+  border-top: 1px solid var(--line);
+}
+
+.fact dt {
+  flex: none;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+}
+
+.fact dd {
+  min-width: 0;
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
+.fact dd.reason {
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  font-weight: 400;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--row-height);
+  padding: 5px 16px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.amount {
+  flex: none;
+  font-weight: 650;
+}
+
+.months {
+  padding: 8px 16px;
+  list-style: none;
+}
+
+.month {
+  display: grid;
+  grid-template-columns: 8.75rem minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-3);
+  min-height: 32px;
+}
+
+.monthName {
+  color: var(--ink-2);
+  font-size: var(--text-md);
+}
+
+.none {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.purchase {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 48px;
+  padding: 4px 16px;
+}
+
+.quantity {
+  max-width: 50%;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.failure {
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ranking[aria-busy="true"]::before {
+    animation: wait 200ms step-end;
+  }
+}
+
+.product:hover,
+.name:hover,
+.all:hover {
+  background: var(--surface-2);
+}
+
+/* Inside a card with round corners, a ring outside would be cut. */
+.product:focus-visible,
+.name:focus-visible,
+.all:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}

@@ -66,3 +66,35 @@ export function BackIcon() {
     </svg>
   )
 }
+
+export function ForwardIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      {...common}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="m9 5 7 7-7 7" />
+    </svg>
+  )
+}
+
+export function SearchIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      {...common}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+    >
+      <circle cx="11" cy="11" r="6" />
+      <path d="m15.5 15.5 4 4" />
+    </svg>
+  )
+}

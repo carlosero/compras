@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TIME_ZONE_HEADER } from '../shared/timezone'
-import { ApiError, listApi, REQUEST_TIMEOUT_MS, send } from './api'
+import { ApiError, historyApi, listApi, REQUEST_TIMEOUT_MS, send } from './api'
 import { jsonResponse, mockApi } from './test/fetch'
 
 /** A fetch that never answers on its own, only when it is aborted. */
@@ -52,6 +52,42 @@ describe('requests to the server', () => {
     await expect(
       send('GET', '/list', undefined, { signal: late.signal }),
     ).rejects.not.toBeInstanceOf(ApiError)
+  })
+})
+
+describe('the history', () => {
+  it('asks for a month, or for the current one without saying which', async () => {
+    const { fetchMock } = mockApi({ 'GET /api/purchases': () => jsonResponse({ times: 3 }) })
+    await expect(historyApi.month('2026-11')).resolves.toEqual({ times: 3 })
+    await historyApi.month()
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/purchases?month=2026-11',
+      '/api/purchases',
+    ])
+  })
+
+  it('asks for a product by its name or by a text, whatever they have inside', async () => {
+    const { fetchMock } = mockApi({
+      'GET /api/purchases/product': () => jsonResponse({ times: 2 }),
+    })
+    await expect(historyApi.product({ name: 'Half & half 50%+' })).resolves.toEqual({ times: 2 })
+    await historyApi.product({ search: 'café #1' })
+    const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url), 'http://localhost'))
+    expect(urls.map((url) => [url.pathname, [...url.searchParams]])).toEqual([
+      ['/api/purchases/product', [['name', 'Half & half 50%+']]],
+      ['/api/purchases/product', [['search', 'café #1']]],
+    ])
+  })
+
+  it.each([
+    ['a month', (signal: AbortSignal) => historyApi.month('2026-11', { signal })],
+    ['a product', (signal: AbortSignal) => historyApi.product({ name: 'Café' }, { signal })],
+  ])('stops asking for %s when the caller asks', async (_what, ask) => {
+    vi.stubGlobal('fetch', hangingFetch())
+    const caller = new AbortController()
+    const result = ask(caller.signal)
+    caller.abort(new DOMException('Ya no.', 'AbortError'))
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
   })
 })
 

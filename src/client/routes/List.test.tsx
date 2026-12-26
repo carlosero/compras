@@ -346,6 +346,15 @@ describe('the list screen', () => {
     expect(screen.getByRole('menuitem', { name: 'Vaciar la lista' })).toBeDisabled()
   })
 
+  it('goes to «Historial» from the menu, just before «Ajustes»', async () => {
+    const { location, user } = setup()
+    await user.click(await screen.findByRole('button', { name: 'Menú' }))
+    const labels = screen.getAllByRole('menuitem').map((entry) => entry.textContent)
+    expect(labels.indexOf('Historial')).toBe(labels.indexOf('Ajustes') - 1)
+    await user.click(screen.getByRole('menuitem', { name: 'Historial' }))
+    expect(location.history.at(-1)).toBe('/historial')
+  })
+
   it('goes to «Ajustes» from the menu', async () => {
     const { location, user } = setup()
     await user.click(await screen.findByRole('button', { name: 'Menú' }))

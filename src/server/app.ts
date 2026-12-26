@@ -17,6 +17,7 @@ import { mcpRoutes } from './mcp/http'
 import { MCP_RATE_LIMIT, TokenBuckets } from './mcp/rateLimit'
 import { type AppEnv, type AuthDeps, authRoutes, loadSession, requireSession } from './routes/auth'
 import { connectionRoutes } from './routes/connections'
+import { historyRoutes } from './routes/history'
 import { listRoutes } from './routes/list'
 import { type OAuthDeps, oauthApiRoutes, oauthRoutes } from './routes/oauth'
 import { productRoutes } from './routes/products'
@@ -131,6 +132,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.use('/api/*', rememberTimeZone(lists))
   app.route('/api', listRoutes(lists))
   app.route('/api', productRoutes(products))
+  app.route('/api', historyRoutes(history))
   app.route('/api', tokenRoutes(tokens))
   app.route('/api', connectionRoutes(oauth))
   app.route('/api', oauthApiRoutes(oauthDeps))

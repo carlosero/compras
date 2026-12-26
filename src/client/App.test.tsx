@@ -1,10 +1,13 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 import type { SessionInfo } from '../shared/api'
+import type { Item } from '../shared/item'
+import type { MonthHistoryResponse } from '../shared/purchases'
 import { App } from './App'
+import type { ListOp } from './list/ops'
 import { useList } from './list/store'
 import { safeReturnPath, useSession } from './session'
 import { accountKey, rememberAccount, writeJson } from './storage'
@@ -19,6 +22,15 @@ const loggedIn: SessionInfo = {
   authenticated: true,
   user: { id: ACCOUNT, email: EMAIL },
   signupOpen: true,
+}
+const noPurchases: MonthHistoryResponse = {
+  month: '2026-12',
+  currentMonth: '2026-12',
+  firstMonth: null,
+  from: '2026-12-01',
+  to: '2026-12-31',
+  times: 0,
+  products: [],
 }
 const unauthorized = () =>
   jsonResponse({ error: 'Necesitas entrar de nuevo.', code: 'unauthorized' }, 401)
@@ -44,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   useList.getState().reset()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -154,6 +167,21 @@ describe('session guard', () => {
     location.navigate('/ajustes')
     await userEvent.click(await screen.findByRole('button', { name: 'Salir' }))
     expect(await screen.findByLabelText('Correo')).toBeInTheDocument()
+  })
+
+  it('opens «Historial» at its address, and goes back to the list', async () => {
+    mockApi({
+      'GET /api/auth/session': () => jsonResponse(loggedIn),
+      'GET /api/purchases': () => jsonResponse(noPurchases),
+      ...fakeListServer().routes,
+    })
+    const location = renderAt('/historial')
+    expect(await screen.findByRole('heading', { name: 'Historial' })).toBeInTheDocument()
+    expect(document.title).toBe('Historial · Compras')
+
+    await userEvent.click(screen.getByRole('link', { name: 'Lista' }))
+    expect(await findList()).toBeInTheDocument()
+    expect(location.history.at(-1)).toBe('/')
   })
 
   it('says when the server cannot be reached, and retries', async () => {
@@ -331,6 +359,27 @@ describe('expired session', () => {
     await vi.waitFor(() => expect(server.state.items.map((i) => i.name)).toEqual(['Pan']))
   })
 
+  it('asks for the history again after logging in', async () => {
+    let ended = true
+    mockApi({
+      'GET /api/auth/session': () => jsonResponse(loggedIn),
+      'POST /api/auth/login': () => {
+        ended = false
+        return jsonResponse(loggedIn)
+      },
+      ...fakeListServer().routes,
+      'GET /api/purchases': () => (ended ? unauthorized() : jsonResponse(noPurchases)),
+    })
+    renderAt('/historial')
+    const dialog = await screen.findByRole('dialog', { name: 'Tu sesión terminó' })
+    // The dialog says it: behind it there is no error to retry.
+    expect(screen.queryByRole('alert', { hidden: true })).not.toBeInTheDocument()
+    await userEvent.type(within(dialog).getByLabelText('Contraseña'), 'mi-clave-larga{Enter}')
+    expect(
+      await screen.findByRole('heading', { name: 'Todavía no hay historial' }),
+    ).toBeInTheDocument()
+  })
+
   it('can switch to another account instead', async () => {
     mockApi({
       'GET /api/auth/session': () => jsonResponse(loggedIn),
@@ -423,5 +472,222 @@ describe('in the store without a network', () => {
     await userEvent.click(screen.getByRole('menuitem', { name: 'Salir' }))
     expect(await screen.findByLabelText('Correo')).toBeInTheDocument()
     expect(Object.keys(localStorage)).toEqual([])
+  })
+})
+
+describe('the history and what waits in the list', () => {
+  const T0 = '2026-12-05T12:00:00.000Z'
+  const item = (id: string, name: string): Item => ({
+    id,
+    name,
+    quantity: '',
+    section: 'aisles',
+    boughtAt: null,
+    createdAt: T0,
+    updatedAt: T0,
+  })
+  const bought = (id: string): ListOp => ({
+    kind: 'update',
+    at: T0,
+    id,
+    patch: { bought: true },
+  })
+
+  /** The list of the account on this device and, waiting to be sent, `ops`. */
+  function keptOnDevice(items: Item[], ops: ListOp[]) {
+    rememberAccount({ id: ACCOUNT, email: EMAIL })
+    writeJson(localStorage, accountKey(ACCOUNT, 'list'), {
+      base: { revision: 0, items },
+      products: [],
+    })
+    writeJson(
+      localStorage,
+      accountKey(ACCOUNT, 'outbox'),
+      ops.map((op, i) => ({ seq: i + 1, op })),
+    )
+  }
+  const outbox = (): unknown =>
+    JSON.parse(localStorage.getItem(accountKey(ACCOUNT, 'outbox')) ?? 'null')
+
+  /**
+   * Leche and Pan, and a history made of what is bought in the list. Without
+   * signal nothing arrives; `hold` keeps the marks on their way until told.
+   */
+  function setup({ down = false } = {}) {
+    const server = fakeListServer([item('leche', 'Leche'), item('pan', 'Pan')])
+    const signal = { down }
+    let free: Promise<void> | undefined
+    /** The marks that arrived, in order. */
+    const marks: string[] = []
+    const history = (): MonthHistoryResponse => {
+      const products = server.state.items.flatMap(({ name, section, boughtAt }) =>
+        boughtAt
+          ? [{ name, section, times: 1, lastBoughtOn: boughtAt.slice(0, 10), everyDays: null }]
+          : [],
+      )
+      const { length } = products
+      return { ...noPurchases, firstMonth: length ? '2026-12' : null, times: length, products }
+    }
+    const routes: Record<string, Handler> = {
+      ...server.routes,
+      'GET /api/auth/session': () => jsonResponse(loggedIn),
+      'GET /api/purchases': () => jsonResponse(history()),
+      'PATCH /api/items/:id': async (init, url) => {
+        marks.push(url.split('/').at(-1) ?? '')
+        await free
+        return (server.routes['PATCH /api/items/:id'] as Handler)(init, url)
+      },
+    }
+    for (const [key, handler] of Object.entries(routes)) {
+      routes[key] = (init, url) => {
+        if (signal.down) throw new TypeError('Failed to fetch')
+        return handler(init, url)
+      }
+    }
+    mockApi(routes)
+    const hold = () => {
+      let release = () => {}
+      free = new Promise((resolve) => {
+        release = resolve
+      })
+      return () => act(async () => release())
+    }
+    /** What the browser says of the network, and what really happens with it. */
+    const network = (state: 'online' | 'offline') => {
+      signal.down = state === 'offline'
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(state === 'online')
+      act(() => {
+        window.dispatchEvent(new Event(state))
+      })
+    }
+    const boughtThere = () =>
+      server.state.items.filter(({ boughtAt }) => boughtAt).map(({ name }) => name)
+    return { marks, signal, hold, network, boughtThere }
+  }
+
+  /** Everything that was on the page at some moment, not only what is there now. */
+  function watchPage() {
+    const seen: string[] = []
+    const observer = new MutationObserver(() => seen.push(document.body.textContent ?? ''))
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    return seen
+  }
+
+  const openHistory = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Menú' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Historial' }))
+    await screen.findByRole('heading', { name: 'Historial', level: 1 })
+  }
+  const openList = async () => {
+    await userEvent.click(screen.getByRole('link', { name: 'Lista' }))
+    await findList()
+  }
+  const inHistory = (name: string) =>
+    screen.findByRole('link', { name: new RegExp(`^${name} 1 vez`) })
+  const findRetry = () => screen.findByRole('button', { name: 'Reintentar' })
+
+  it('opened straight in the history, sends what waited from another visit and then has it', async () => {
+    keptOnDevice([item('leche', 'Leche'), item('pan', 'Pan')], [bought('pan'), bought('leche')])
+    const { marks, hold, boughtThere } = setup()
+    const release = hold()
+    const seen = watchPage()
+    renderAt('/historial')
+    expect(await screen.findByText('Enviando…')).toBeInTheDocument()
+    // The history already answered that it has nothing: that is not all there is.
+    expect(
+      await screen.findByText(
+        'Todavía no hay compras este mes, sin contar lo que falta por enviar.',
+      ),
+    ).toBeInTheDocument()
+    await vi.waitFor(() => expect(marks).toEqual(['pan']))
+
+    await release()
+    expect(await inHistory('Pan')).toBeInTheDocument()
+    expect(await inHistory('Leche')).toBeInTheDocument()
+    expect(screen.queryByText('Enviando…')).not.toBeInTheDocument()
+    // Each one once, in the order they were made, and the device forgets them.
+    expect(marks).toEqual(['pan', 'leche'])
+    expect(boughtThere()).toEqual(['Leche', 'Pan'])
+    expect(outbox()).toEqual([])
+    expect(seen.filter((text) => text.includes('Todavía no hay historial'))).toEqual([])
+  })
+
+  it('goes from the list to the history and back with changes half sent, each one sent once', async () => {
+    const { marks, hold, boughtThere } = setup()
+    const release = hold()
+    renderAt('/')
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Pan' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Leche' }))
+    await openHistory()
+    expect(await screen.findByText('Enviando…')).toBeInTheDocument()
+    await openList()
+    await openHistory()
+    // The first one is still on its way, and the other waits behind it.
+    expect(marks).toEqual(['pan'])
+    expect(outbox()).toMatchObject([{ op: { id: 'pan' } }, { op: { id: 'leche' } }])
+
+    // Only one of the two screens follows the connection and the app.
+    const { connectionBack } = useList.getState()
+    const back = vi.fn(connectionBack)
+    useList.setState({ connectionBack: back })
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+    })
+    useList.setState({ connectionBack })
+    expect(back).toHaveBeenCalledTimes(1)
+    expect(marks).toEqual(['pan'])
+
+    await release()
+    expect(await inHistory('Leche')).toBeInTheDocument()
+    expect(await inHistory('Pan')).toBeInTheDocument()
+    expect(marks).toEqual(['pan', 'leche'])
+    expect(boughtThere()).toEqual(['Leche', 'Pan'])
+    expect(outbox()).toEqual([])
+
+    await openList()
+    expect(screen.getByRole('button', { name: 'Comprado · 2' })).toBeInTheDocument()
+    expect(marks).toEqual(['pan', 'leche'])
+  })
+
+  it('says what was marked without signal, and sends it and shows it when the signal is back', async () => {
+    const { marks, network, boughtThere } = setup()
+    renderAt('/')
+    await screen.findByRole('checkbox', { name: 'Pan' })
+    network('offline')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Pan' }))
+    await openHistory()
+    expect(await screen.findByText('Sin conexión · 1 cambio por enviar')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('El historial necesita señal.')
+    // Back to the list for another one: nothing of the first is lost.
+    await openList()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Leche' }))
+    await openHistory()
+    expect(await screen.findByText('Sin conexión · 2 cambios por enviar')).toBeInTheDocument()
+    expect(outbox()).toMatchObject([{ op: { id: 'pan' } }, { op: { id: 'leche' } }])
+    expect(marks).toEqual([])
+
+    network('online')
+    expect(await inHistory('Leche')).toBeInTheDocument()
+    expect(await inHistory('Pan')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/por enviar|Enviando/)).not.toBeInTheDocument()
+    expect(marks).toEqual(['pan', 'leche'])
+    expect(boughtThere()).toEqual(['Leche', 'Pan'])
+    expect(outbox()).toEqual([])
+  })
+
+  it('«Reintentar» sends what waits too, though the browser does not say the signal is back', async () => {
+    keptOnDevice([item('leche', 'Leche'), item('pan', 'Pan')], [bought('pan')])
+    const { marks, signal } = setup({ down: true })
+    renderAt('/historial')
+    expect(await screen.findByText('Sin conexión · 1 cambio por enviar')).toBeInTheDocument()
+    // A few times in vain: the next one that the list does on its own is now far away.
+    for (let i = 0; i < 4; i++) await userEvent.click(await findRetry())
+    await waitFor(() => expect(useList.getState().failures).toBeGreaterThan(4))
+    signal.down = false
+    await userEvent.click(await findRetry())
+    expect(await inHistory('Pan')).toBeInTheDocument()
+    await waitFor(() => expect(outbox()).toEqual([]))
+    expect(marks).toEqual(['pan'])
   })
 })

@@ -16,6 +16,7 @@ import type {
   OAuthClientResponse,
 } from '../shared/oauth'
 import type { ProductsResponse } from '../shared/products'
+import type { MonthHistoryResponse, ProductHistoryResponse } from '../shared/purchases'
 import { TIME_ZONE_HEADER } from '../shared/timezone'
 import type { CreatedTokenResponse, TokensResponse } from '../shared/tokens'
 
@@ -159,6 +160,28 @@ export const listApi = {
   clear: (scope: ClearScope) => request<ClearListResponse>('POST', '/list/clear', { scope }),
   /** What the list learned of the names it has had. */
   products: () => request<ProductsResponse>('GET', '/products'),
+}
+
+export const historyApi = {
+  /** What was bought in a month («2026-11»); without it, the current one. */
+  month: (month?: string, options?: Pick<RequestOptions, 'signal'>) =>
+    request<MonthHistoryResponse>(
+      'GET',
+      month === undefined ? '/purchases' : `/purchases?${new URLSearchParams({ month })}`,
+      undefined,
+      options,
+    ),
+  /** One product by its name, or all the ones that have the words of a text, added up. */
+  product: (
+    query: { name: string } | { search: string },
+    options?: Pick<RequestOptions, 'signal'>,
+  ) =>
+    request<ProductHistoryResponse>(
+      'GET',
+      `/purchases/product?${new URLSearchParams(query)}`,
+      undefined,
+      options,
+    ),
 }
 
 export const tokensApi = {

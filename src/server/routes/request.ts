@@ -11,6 +11,22 @@ export function isUuid(value: string): boolean {
 
 export type Parsed<T> = { ok: true; data: T } | { ok: false; response: Response }
 
+/** What came checked against `schema`, or the 400 to answer. */
+function check<S extends z.ZodType>(c: Context, schema: S, input: unknown): Parsed<z.output<S>> {
+  const result = schema.safeParse(input)
+  if (!result.success) {
+    const details = [...new Set(result.error.issues.map((issue) => issue.message))]
+    return {
+      ok: false,
+      response: c.json<ApiErrorBody>(
+        { error: details[0] ?? 'Revisa los datos.', code: 'bad_request', details },
+        400,
+      ),
+    }
+  }
+  return { ok: true, data: result.data }
+}
+
 /** The JSON body checked against `schema`, or the 400 to answer. */
 export async function readBody<S extends z.ZodType>(
   c: Context,
@@ -26,16 +42,17 @@ export async function readBody<S extends z.ZodType>(
       ),
     }
   }
-  const result = schema.safeParse(body)
-  if (!result.success) {
-    const details = [...new Set(result.error.issues.map((issue) => issue.message))]
-    return {
-      ok: false,
-      response: c.json<ApiErrorBody>(
-        { error: details[0] ?? 'Revisa los datos.', code: 'bad_request', details },
-        400,
-      ),
-    }
-  }
-  return { ok: true, data: result.data }
+  return check(c, schema, body)
+}
+
+/**
+ * The query parameters checked against `schema`, or the 400 to answer. A
+ * repeated one arrives as an array: where a text is expected, it is not valid.
+ */
+export function readQuery<S extends z.ZodType>(c: Context, schema: S): Parsed<z.output<S>> {
+  const params = Object.entries(c.req.queries()).map(([name, values]) => [
+    name,
+    values.length === 1 ? values[0] : values,
+  ])
+  return check(c, schema, Object.fromEntries(params))
 }
