@@ -64,7 +64,7 @@ describe('the sections of what is added', () => {
     expect(tortillas.section).toBe('aisles')
 
     const moved = await ana.update(tortillas.id, { section: 'dairy' })
-    expect(moved.body.item.section).toBe('dairy')
+    expect(moved.body.item?.section).toBe('dairy')
     await ana.remove(tortillas.id)
 
     expect((await ana.addOne({ name: 'tortillas' })).section).toBe('dairy')

@@ -4,8 +4,10 @@ import type {
   AddItemsResponse,
   ClearListResponse,
   Item,
+  ItemPatch,
   ListSnapshot,
   RemoveItemResponse,
+  SeenItem,
   UpdateItemBody,
   UpdateItemResponse,
 } from '../../shared/item'
@@ -13,6 +15,7 @@ import { learnedSections, type Product } from '../../shared/products'
 import { classify } from '../../shared/sections/classify'
 import { ApiError } from '../api'
 import type { KeyValueStorage } from '../storage'
+import { addResults } from '../test/listServer'
 import { memoryStorage } from '../test/storage'
 import { applyOp, describeAdd, type ListOp, rememberAdded, rememberCorrection } from './ops'
 import { createListStore, type ListDeps, RETRY_DELAYS_MS } from './store'
@@ -32,20 +35,32 @@ function fakeServer(items: Item[] = [], now: () => number = () => START) {
     sent: [] as AddItemInput[],
     /** Every change to an item that arrived, as it was sent. */
     updates: [] as UpdateItemBody[],
+    /** The items those changes were for. */
+    updated: [] as string[],
+    /** What was bought of an item that was gone: straight to the history. */
+    kept: [] as { id: string; at: string; item: SeenItem }[],
     /** No connection: every request fails until it is back. */
     down: false,
+    /** How many requests still get through before the connection goes. */
+    reach: Number.POSITIVE_INFINITY,
   }
   const failures: ApiError[] = []
   const fail = (status: number, code = 'bad_request', error = 'No.') =>
     failures.push(new ApiError(status, status ? { error, code: code as never } : null, error))
 
-  const noConnection = () => new ApiError(0, null, 'No hay conexión con el servidor.')
-
-  async function change<T>(name: string, op: ListOp, answer: (before: Item[]) => T): Promise<T> {
+  /** A request on its way: it can fail before it does anything. */
+  function arrive(name: string) {
     state.calls.push(name)
-    if (state.down) throw noConnection()
+    if (state.down || state.reach === 0) {
+      throw new ApiError(0, null, 'No hay conexión con el servidor.')
+    }
+    state.reach--
     const failure = failures.shift()
     if (failure) throw failure
+  }
+
+  async function change<T>(name: string, op: ListOp, answer: (before: Item[]) => T): Promise<T> {
+    arrive(name)
     const before = state.items
     state.items = applyOp(before, op)
     if (JSON.stringify(state.items) !== JSON.stringify(before)) state.revision++
@@ -54,10 +69,7 @@ function fakeServer(items: Item[] = [], now: () => number = () => START) {
 
   const api: ListDeps['api'] = {
     async get(revision?: number): Promise<ListSnapshot | null> {
-      state.calls.push(revision === undefined ? 'get' : `get ${revision}`)
-      if (state.down) throw noConnection()
-      const failure = failures.shift()
-      if (failure) throw failure
+      arrive(revision === undefined ? 'get' : `get ${revision}`)
       return revision === state.revision ? null : { revision: state.revision, items: state.items }
     },
     add: (entries) => {
@@ -83,30 +95,37 @@ function fakeServer(items: Item[] = [], now: () => number = () => START) {
         state.products = rememberAdded(state.products, taught, at)
         return {
           revision: state.revision,
-          results: feedback.map((f) => ({
-            outcome: f.outcome,
-            item: state.items.find((i) => i.id === f.id) as Item,
-          })),
+          results: addResults(before, op as Extract<ListOp, { kind: 'add' }>),
         }
       })
     },
     update: (id, body) => {
       // When it was done on the device; without it, when it arrives.
-      const { at = new Date(now()).toISOString(), ...patch } = body
+      const { at = new Date(now()).toISOString(), item: seen, ...patch } = body
       return change('update', { kind: 'update', at, id, patch }, (before): UpdateItemResponse => {
         state.updates.push(body)
-        const item = state.items.find((i) => i.id === id) as Item
+        state.updated.push(id)
+        const item = state.items.find((i) => i.id === id)
+        if (!item) {
+          if (!seen) throw new ApiError(404, { error: 'No está.', code: 'not_found' }, 'No está.')
+          if (patch.bought) state.kept.push({ id, at, item: seen as SeenItem })
+          return { revision: state.revision, item: null, changed: false }
+        }
         if (item.section !== before.find((i) => i.id === id)?.section) {
           state.products = rememberCorrection(state.products, item, item.updatedAt)
         }
-        return { revision: state.revision, item }
+        const changed = JSON.stringify(before) !== JSON.stringify(state.items)
+        return { revision: state.revision, item, changed }
       })
     },
     remove: (id) =>
       change(
         'remove',
         { kind: 'remove', id },
-        (): RemoveItemResponse => ({ revision: state.revision }),
+        (before): RemoveItemResponse => ({
+          revision: state.revision,
+          changed: before.length !== state.items.length,
+        }),
       ),
     clear: (scope) =>
       change(
@@ -308,6 +327,82 @@ describe('the list store', () => {
     await vi.advanceTimersByTimeAsync(10_000)
     expect(notify).toHaveBeenCalledWith('No se pudo guardar un cambio. Vuelve a intentarlo.')
     expect(store.getState().items).toEqual([])
+  })
+
+  describe('when something else answers for the server', () => {
+    /** Two things in the list, and time going by for the timers and the clock alike. */
+    async function answeredByTheProxy() {
+      vi.useFakeTimers()
+      const test = setup()
+      await test.store.getState().load()
+      test.store.getState().add('leche, pan')
+      await vi.advanceTimersByTimeAsync(0)
+      return {
+        ...test,
+        /** «404 page not found», without the reason the app gives. */
+        strange: (times: number) => {
+          for (let i = 0; i < times; i++) test.server.fail(i % 2 ? 403 : 404, 'server_error')
+        },
+        async wait(seconds: number) {
+          for (let i = 0; i < seconds; i++) {
+            test.clock.now += 1_000
+            await vi.advanceTimersByTimeAsync(1_000)
+          }
+        },
+      }
+    }
+
+    it('waits, as without a connection', async () => {
+      const { store, server, notify, strange, wait } = await answeredByTheProxy()
+      strange(9)
+      store.getState().toggle('id-1')
+      await wait(1)
+      expect(store.getState()).toMatchObject({ offline: true, backlog: true })
+      await wait(6 * 60)
+      expect(notify).not.toHaveBeenCalled()
+      expect(server.state.updates).toMatchObject([{ bought: true }])
+      expect(store.getState()).toMatchObject({ offline: false, backlog: false, queue: [] })
+    })
+
+    it('does not give up for tapping many times in a moment', async () => {
+      const { store, server, notify, strange, wait } = await answeredByTheProxy()
+      strange(14)
+      for (let i = 0; i < 14; i++) {
+        store.getState().toggle('id-1')
+        await wait(1)
+      }
+      await wait(2 * 60)
+      expect(notify).not.toHaveBeenCalled()
+      expect(server.state.updates).toHaveLength(14)
+    })
+
+    it('nor after a few tries far apart, or for one error of the server after them', async () => {
+      const { store, server, clock, notify, strange, wait } = await answeredByTheProxy()
+      strange(2)
+      server.fail(500)
+      store.getState().toggle('id-1')
+      await wait(1)
+      clock.now += 8 * 60 * 60_000
+      await wait(30)
+      expect(notify).not.toHaveBeenCalled()
+      expect(server.state.updates).toMatchObject([{ bought: true }])
+    })
+
+    it('says so when it gives up, and goes on with the rest', async () => {
+      const { store, server, notify, strange, wait } = await answeredByTheProxy()
+      // With the growing waits, the first one after ten minutes is the 16th.
+      strange(16)
+      store.getState().toggle('id-1')
+      store.getState().toggle('id-2')
+      await wait(9 * 60)
+      expect(notify).not.toHaveBeenCalled()
+      await wait(4 * 60)
+      expect(notify).toHaveBeenCalledExactlyOnceWith(
+        'No se pudo guardar un cambio. Vuelve a intentarlo.',
+      )
+      expect(store.getState().queue).toEqual([])
+      expect(server.state.updated).toEqual(['id-2'])
+    })
   })
 
   it('waits for the session and then sends what was pending', async () => {
@@ -789,6 +884,13 @@ describe('when each change was made', () => {
     createdAt: iso(-HOUR),
     updatedAt: iso(-HOUR),
   }
+  /** How a change leaves it on screen, which goes with it. */
+  const left = (boughtAt: string | null): SeenItem => ({
+    name: 'Pan',
+    quantity: '',
+    section: 'aisles',
+    boughtAt,
+  })
 
   it('sends when it was marked, not when it could be sent', async () => {
     const { store, server, clock } = setup([pan])
@@ -802,7 +904,7 @@ describe('when each change was made', () => {
     server.state.down = false
     store.getState().retry()
     await settle()
-    expect(server.state.updates).toEqual([{ bought: true, at: iso() }])
+    expect(server.state.updates).toEqual([{ bought: true, at: iso(), item: left(iso()) }])
     expect(server.state.items).toMatchObject([{ boughtAt: iso(), updatedAt: iso() }])
     // The answer of the server, on screen: the same time.
     expect(store.getState()).toMatchObject({
@@ -826,8 +928,8 @@ describe('when each change was made', () => {
     store.getState().retry()
     await settle()
     expect(server.state.updates).toEqual([
-      { bought: true, at: iso() },
-      { bought: false, at: iso(HOUR) },
+      { bought: true, at: iso(), item: left(iso()) },
+      { bought: false, at: iso(HOUR), item: left(iso()) },
     ])
     expect(rows(server.state.items)).toEqual(['Pan'])
     expect(rows(store.getState().items)).toEqual(['Pan'])
@@ -851,9 +953,9 @@ describe('when each change was made', () => {
     again.getState().open('ana')
     await settle()
     expect(server.state.updates).toEqual([
-      { bought: true, at: iso() },
-      { bought: false, at: iso(HOUR) },
-      { bought: true, at: iso(2 * HOUR) },
+      { bought: true, at: iso(), item: left(iso()) },
+      { bought: false, at: iso(HOUR), item: left(iso()) },
+      { bought: true, at: iso(2 * HOUR), item: left(iso(2 * HOUR)) },
     ])
     expect(server.state.items).toMatchObject([{ boughtAt: iso(2 * HOUR) }])
     expect(again.getState()).toMatchObject({ queue: [], items: [{ boughtAt: iso(2 * HOUR) }] })
@@ -871,7 +973,8 @@ describe('when each change was made', () => {
     clock.now = START + 5 * HOUR
     store.getState().open('ana')
     await settle()
-    expect(server.state.updates).toEqual([{ bought: true, at: iso() }])
+    // Without how it was left: that version did not keep it.
+    expect(server.state.updates).toStrictEqual([{ bought: true, at: iso(), item: undefined }])
     expect(store.getState()).toMatchObject({ queue: [], items: [{ boughtAt: iso() }] })
     expect(storage.contents()['compras:v1:ana:outbox']).toEqual([])
   })
@@ -887,9 +990,470 @@ describe('when each change was made', () => {
     server.state.down = false
     store.getState().retry()
     await settle()
+    const edit = { name: 'Pan de caja', quantity: '2', section: 'dairy' } as const
     expect(server.state.updates).toEqual([
-      { name: 'Pan de caja', quantity: '2', section: 'dairy', at: iso() },
+      { ...edit, at: iso(), item: { ...edit, boughtAt: null } },
     ])
     expect(store.getState().items).toMatchObject([{ name: 'Pan de caja', updatedAt: iso() }])
+  })
+})
+
+describe('added without a network, and already in the list by another id', () => {
+  const HOUR = 60 * 60_000
+  const iso = (offsetMs = 0) => new Date(START + offsetMs).toISOString()
+  const OUTBOX = 'compras:v1:ana:outbox'
+
+  /** What Claude has in the list, that the phone does not know yet. */
+  const claude = (id: string, name: string, extra: Partial<Item> = {}): Item => ({
+    id,
+    name,
+    quantity: '',
+    section: 'dairy',
+    boughtAt: null,
+    createdAt: iso(-HOUR),
+    updatedAt: iso(-HOUR),
+    ...extra,
+  })
+  const MILK = claude('claude', 'Leche', { quantity: '1 galón' })
+
+  /** The phone with an empty list and no network, while Claude leaves these in the list. */
+  async function away(...items: Item[]) {
+    const storage = memoryStorage()
+    const phone = setup([], storage)
+    phone.store.getState().open('ana')
+    await settle()
+    phone.server.state.down = true
+    phone.server.state.items = items
+    phone.server.state.revision++
+    return { ...phone, storage }
+  }
+  type Phone = Awaited<ReturnType<typeof away>>
+  type Store = Phone['store']
+
+  /** Every id that the queue kept on the device points to. */
+  const waitingFor = ({ storage }: Phone) =>
+    (storage.contents()[OUTBOX] as { op: ListOp }[]).flatMap(({ op }) =>
+      op.kind === 'add' ? op.entries.map((entry) => entry.id) : op.kind === 'clear' ? [] : [op.id],
+    )
+
+  /** The app closed, and opened again with this many requests before losing the network. */
+  async function reopen(phone: Phone, requests: number): Promise<Store> {
+    await settle()
+    phone.server.state.down = false
+    phone.server.state.reach = requests
+    const store = phone.reopen()
+    store.getState().open('ana')
+    await settle()
+    return store
+  }
+
+  /** The network is back for this many requests. */
+  async function online(phone: Phone, store: Store, requests = Number.POSITIVE_INFINITY) {
+    await settle()
+    phone.server.state.down = false
+    phone.server.state.reach = requests
+    store.getState().retry()
+    await settle()
+    return store
+  }
+
+  const undo = (store: Store) => {
+    const removed = store.getState().remove('id-1') as Item
+    store.getState().restore([removed])
+  }
+  const edit = (store: Store, patch: ItemPatch) =>
+    expect(store.getState().update('id-1', patch)).toBe('ok')
+
+  const DONE: [string, (store: Store) => void, string[]][] = [
+    ['nothing more', () => {}, ['Leche 1 galón']],
+    ['marked', (store) => store.getState().toggle('id-1'), ['Leche 1 galón ✓']],
+    ['edited', (store) => edit(store, { quantity: '2', section: 'aisles' }), ['Leche 2']],
+    ['renamed', (store) => edit(store, { name: 'Crema' }), ['Crema 1 galón']],
+    ['removed', (store) => store.getState().remove('id-1'), []],
+    ['removed and brought back', undo, ['Leche']],
+    [
+      'marked by mistake',
+      (store) => {
+        store.getState().toggle('id-1')
+        store.getState().toggle('id-1')
+      },
+      ['Leche 1 galón'],
+    ],
+    [
+      'marked and removed',
+      (store) => {
+        store.getState().toggle('id-1')
+        store.getState().clear('bought')
+      },
+      [],
+    ],
+    [
+      'edited, marked, removed, brought back and renamed',
+      (store) => {
+        edit(store, { quantity: '2' })
+        store.getState().toggle('id-1')
+        undo(store)
+        edit(store, { name: 'Leche entera' })
+      },
+      ['Leche entera 2 ✓'],
+    ],
+  ]
+
+  /** Where the app closes between what was done and having sent it all. */
+  const PATHS: [string, (phone: Phone, expected: string[]) => Promise<Store>][] = [
+    ['with the app open', (phone) => online(phone, phone.store)],
+    ['closing it before sending', (phone) => reopen(phone, Number.POSITIVE_INFINITY)],
+    [
+      'closing it, and again when only a newer copy came',
+      async (phone, expected) => {
+        await settle()
+        const waiting = phone.storage.contents()[OUTBOX]
+        const copied = await reopen(phone, 1)
+        expect(rows(copied.getState().items)).toEqual(expected)
+        const again = await reopen(phone, 0)
+        expect(rows(again.getState().items)).toEqual(expected)
+        // What waits is as it was left: only the server says which item it is.
+        expect(phone.storage.contents()[OUTBOX]).toEqual(waiting)
+        return online(phone, again)
+      },
+    ],
+    [
+      'closing it when only the answer to adding came',
+      async (phone, expected) => {
+        const answered = await online(phone, phone.store, 1)
+        expect(rows(answered.getState().items)).toEqual(expected)
+        expect(waitingFor(phone)).not.toContain('id-1')
+        const again = await reopen(phone, 0)
+        expect(rows(again.getState().items)).toEqual(expected)
+        return online(phone, again)
+      },
+    ],
+  ]
+
+  const CASES = DONE.flatMap(([what, act, expected]) =>
+    PATHS.map(([how, send]) => ({ what, how, act, send, expected })),
+  )
+
+  it.each(CASES)('keeps what was done: $what, $how', async ({ act, send, expected }) => {
+    const phone = await away(MILK)
+    phone.store.getState().add('leche')
+    act(phone.store)
+    const store = await send(phone, expected)
+
+    expect(rows(phone.server.state.items)).toEqual(expected)
+    expect(phone.server.state.items.every((i) => i.id === 'claude')).toBe(true)
+    expect(phone.server.state.updated.every((id) => id === 'claude')).toBe(true)
+    expect(phone.server.state.kept).toEqual([])
+    expect(store.getState().items).toEqual(phone.server.state.items)
+    expect(store.getState().queue).toEqual([])
+    expect(phone.notify).not.toHaveBeenCalled()
+  })
+
+  it.each(PATHS)('knows which ones were there, and a name said twice, %s', async (_, send) => {
+    const phone = await away(claude('c-cafe', 'Café'), MILK)
+    // From id-1 to id-6: the last two are the first ones again.
+    phone.store.getState().add('leche, pan, huevos, 2 café, leches, 3 pan')
+    const { toggle, update, remove } = phone.store.getState()
+    toggle('id-1')
+    toggle('id-2')
+    update('id-4', { section: 'aisles' })
+    remove('id-3')
+
+    const store = await send(phone, ['Café 2', 'Leche 1 galón ✓', 'Pan 3 ✓'])
+    expect(phone.server.state.items.map((i) => [i.id, i.name, i.quantity, i.section])).toEqual([
+      ['c-cafe', 'Café', '2', 'aisles'],
+      ['claude', 'Leche', '1 galón', 'dairy'],
+      ['id-2', 'Pan', '3', 'aisles'],
+    ])
+    expect(phone.server.state.items.map((i) => i.boughtAt !== null)).toEqual([false, true, true])
+    expect(store.getState().items).toEqual(phone.server.state.items)
+  })
+
+  it.each(PATHS)('knows a name added twice, to have it again, %s', async (_, send) => {
+    const phone = await away(MILK)
+    phone.store.getState().add('leche')
+    phone.store.getState().toggle('id-1')
+    expect(phone.store.getState().add('2 leches')).toMatchObject([{ outcome: 'restored' }])
+    phone.store.getState().toggle('id-1')
+
+    const store = await send(phone, ['Leche 2 ✓'])
+    expect(phone.server.state.updated).toEqual(['claude', 'claude'])
+    expect(rows(phone.server.state.items)).toEqual(['Leche 2 ✓'])
+    expect(store.getState().items).toEqual(phone.server.state.items)
+  })
+
+  it('takes what is done while the request is on its way', async () => {
+    const phone = await away(MILK, claude('c-pan', 'Pan'))
+    const { store, server } = phone
+    store.getState().add('leche, pan')
+    await settle()
+
+    const { add } = server.api
+    let release = () => {}
+    server.api.add = async (entries) => {
+      const answer = await add(entries)
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return answer
+    }
+    await online(phone, store)
+    // The server has done it, and here it is not known yet.
+    expect(server.state.calls.at(-1)).toBe('add')
+    store.getState().toggle('id-1')
+    const pan = store.getState().remove('id-2') as Item
+    store.getState().restore([pan])
+    store.getState().toggle('id-2')
+    expect(rows(store.getState().items)).toEqual(['Leche ✓', 'Pan ✓'])
+
+    server.api.add = add
+    release()
+    await settle()
+    expect(server.state.updated).toEqual(['claude', 'c-pan'])
+    expect(rows(server.state.items)).toEqual(['Leche 1 galón ✓', 'Pan ✓'])
+    expect(store.getState().items).toEqual(server.state.items)
+    expect(store.getState().queue).toEqual([])
+  })
+
+  it('takes the ids it had on screen, for «Deshacer» and an open sheet', async () => {
+    const phone = await away(MILK)
+    const { store, server } = phone
+    store.getState().add('leche, pan')
+    const milk = store.getState().remove('id-1') as Item
+    await online(phone, store)
+    expect(rows(server.state.items)).toEqual(['Pan'])
+
+    // «Deshacer», after the answer: the same item, once.
+    store.getState().restore([milk])
+    expect(rows(store.getState().items)).toEqual(['Leche', 'Pan'])
+    expect(store.getState().toggle('id-1')).toMatchObject({ id: 'claude', name: 'Leche' })
+    // Its own name is not one that is taken.
+    expect(store.getState().update('id-1', { name: 'Leches', quantity: '3' })).toBe('ok')
+    await settle()
+    expect(server.state.items).toMatchObject([
+      { id: 'claude', name: 'Leches', quantity: '3', boughtAt: iso() },
+      { id: 'id-2', name: 'Pan' },
+    ])
+    expect(store.getState().remove('id-1')).toMatchObject({ id: 'claude' })
+    await settle()
+    expect(rows(server.state.items)).toEqual(['Pan'])
+  })
+
+  it('forgets the ids with the account', async () => {
+    const phone = await away(MILK)
+    phone.store.getState().add('leche')
+    await online(phone, phone.store)
+    expect([...phone.store.getState().moved]).toEqual([['id-1', 'claude']])
+    phone.store.getState().open('luis')
+    expect(phone.store.getState().moved.size).toBe(0)
+  })
+
+  describe('when the one that was there is gone before sending', () => {
+    /** The phone has seen the one of Claude and touched it, and then Claude removes it. */
+    async function touched() {
+      const phone = await away(MILK)
+      phone.store.getState().add('leche, pan')
+      const store = await reopen(phone, 1)
+      expect(store.getState().items).toMatchObject([{ id: 'claude' }, { id: 'id-2' }])
+      store.getState().toggle('claude')
+      store.getState().update('claude', { quantity: '2' })
+      elsewhere(phone.server, { kind: 'remove', id: 'claude' })
+      return { phone, store }
+    }
+
+    const SENDS: [string, (phone: Phone, store: Store) => Promise<Store>][] = [
+      ['with the app open', (phone, store) => online(phone, store)],
+      ['closing it', (phone) => reopen(phone, Number.POSITIVE_INFINITY)],
+      [
+        'closing it, and again when the copy without it came',
+        async (phone) => {
+          const copied = await reopen(phone, 1)
+          expect(rows(copied.getState().items)).toEqual(['Leche 2 ✓', 'Pan'])
+          return reopen(phone, Number.POSITIVE_INFINITY)
+        },
+      ],
+    ]
+
+    it.each(SENDS)('goes to the one added here, %s', async (_, send) => {
+      const { phone, store } = await touched()
+      const last = await send(phone, store)
+      expect(phone.server.state.items).toMatchObject([
+        { id: 'id-1', name: 'Leche', quantity: '2', boughtAt: iso() },
+        { id: 'id-2', name: 'Pan' },
+      ])
+      expect(phone.server.state.kept).toEqual([])
+      expect(last.getState().items).toEqual(phone.server.state.items)
+      expect(last.getState().queue).toEqual([])
+    })
+
+    it('goes to the one that replaced it', async () => {
+      const { phone, store } = await touched()
+      phone.server.state.items = [claude('c-2', 'leches'), ...phone.server.state.items]
+      phone.server.state.revision++
+      await online(phone, store)
+      expect(rows(phone.server.state.items)).toEqual(['leches 2 ✓', 'Pan'])
+      expect(store.getState().items).toEqual(phone.server.state.items)
+    })
+  })
+
+  it('goes on with the one that was there if the server refuses to add', async () => {
+    const phone = await away(MILK)
+    phone.store.getState().add('leche, pan')
+    const store = await reopen(phone, 1)
+    store.getState().toggle('claude')
+    phone.server.fail(409, 'list_full', 'La lista ya tiene 500 artículos.')
+    await online(phone, store)
+    expect(phone.notify).toHaveBeenCalledOnce()
+    expect(rows(phone.server.state.items)).toEqual(['Leche 1 galón ✓'])
+    expect(store.getState().items).toEqual(phone.server.state.items)
+  })
+
+  it('sends what an older version of the app left waiting', async () => {
+    const storage = memoryStorage({
+      'compras:v1:ana:list': { base: { revision: 0, items: [] }, products: [] },
+      [OUTBOX]: [
+        { seq: 3, op: { kind: 'add', at: iso(), entries: [{ id: 'id-1', name: 'Leche' }] } },
+        { seq: 4, op: { kind: 'update', at: iso(), id: 'id-1', patch: { bought: true } } },
+      ],
+    })
+    const { store, server } = setup([MILK], storage)
+    server.state.revision = 1
+    store.getState().open('ana')
+    await settle()
+    expect(server.state.updates).toStrictEqual([{ bought: true, at: iso(), item: undefined }])
+    expect(rows(server.state.items)).toEqual(['Leche 1 galón ✓'])
+    expect(store.getState()).toMatchObject({ queue: [], items: server.state.items })
+  })
+
+  it('does not lose what else changed if the app closes right after an answer', async () => {
+    const phone = await away(MILK, claude('c-cafe', 'Café'))
+    phone.store.getState().add('leche')
+    phone.store.getState().toggle('id-1')
+    // The answer to adding says nothing of the coffee, and no copy comes after it.
+    await online(phone, phone.store, 1)
+    expect(rows(phone.store.getState().items)).toEqual(['Leche 1 galón ✓'])
+    const store = await reopen(phone, Number.POSITIVE_INFINITY)
+    expect(rows(store.getState().items)).toEqual(['Café', 'Leche 1 galón ✓'])
+  })
+})
+
+describe('removed elsewhere while there was no network', () => {
+  const HOUR = 60 * 60_000
+  const iso = (offsetMs = 0) => new Date(START + offsetMs).toISOString()
+  const left = (boughtAt: string | null, quantity = '2'): SeenItem => ({
+    name: 'Leche',
+    quantity,
+    section: 'dairy',
+    boughtAt,
+  })
+
+  /** Leche and Pan on the phone, without a network; Claude has removed Leche. */
+  async function away() {
+    const phone = setup([], memoryStorage())
+    phone.store.getState().open('ana')
+    await settle()
+    phone.store.getState().add('2 leche, pan')
+    await settle()
+    phone.server.state.down = true
+    elsewhere(phone.server, { kind: 'remove', id: 'id-1' })
+    return phone
+  }
+
+  it.each([
+    ['with the app open', false],
+    ['closing it', true],
+  ])('keeps the purchase and leaves the screen quietly, %s', async (_, closed) => {
+    const { store, server, notify, reopen, clock } = await away()
+    store.getState().toggle('id-1')
+    store.getState().toggle('id-2')
+    expect(rows(store.getState().items)).toEqual(['Leche 2 ✓', 'Pan ✓'])
+    await settle()
+
+    clock.now = START + 5 * HOUR
+    server.state.down = false
+    const last = closed ? reopen() : store
+    if (closed) last.getState().open('ana')
+    else last.getState().retry()
+    await settle()
+    expect(server.state.kept).toEqual([{ id: 'id-1', at: iso(), item: left(iso()) }])
+    expect(rows(server.state.items)).toEqual(['Pan ✓'])
+    // The rest of the queue goes on, and nothing is said.
+    expect(last.getState()).toMatchObject({ queue: [], items: server.state.items, offline: false })
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('leaves the copy kept on the device too, before catching up', async () => {
+    const { store, server, reopen } = await away()
+    store.getState().toggle('id-1')
+    await settle()
+    server.state.down = false
+    server.state.reach = 1
+    store.getState().retry()
+    await settle()
+    expect(store.getState()).toMatchObject({ offline: true, queue: [], items: [{ name: 'Pan' }] })
+    server.state.reach = 0
+    const again = reopen()
+    again.getState().open('ana')
+    expect(rows(again.getState().items)).toEqual(['Pan'])
+  })
+
+  it('sends what was done to it since, each change with how it was left', async () => {
+    const { store, server } = await away()
+    store.getState().toggle('id-1')
+    store.getState().update('id-1', { quantity: '3' })
+    store.getState().toggle('id-1')
+    await settle()
+    server.state.down = false
+    store.getState().retry()
+    await settle()
+    expect(server.state.updates).toEqual([
+      { bought: true, at: iso(), item: left(iso()) },
+      { quantity: '3', at: iso(), item: left(iso(), '3') },
+      { bought: false, at: iso(), item: left(iso(), '3') },
+    ])
+    expect(rows(store.getState().items)).toEqual(['Pan'])
+  })
+
+  it('keeps what is bought after «Deshacer» over the same name added again', async () => {
+    const { store, server, clock } = await away()
+    server.state.down = false
+    store.getState().toggle('id-2')
+    const bought = store.getState().remove('id-2') as Item
+    expect(bought.boughtAt).toBe(iso())
+    store.getState().add('pan')
+    await settle()
+
+    server.state.down = true
+    store.getState().restore([bought])
+    expect(rows(store.getState().items)).toEqual(['Pan'])
+    clock.now = START + HOUR
+    store.getState().toggle('id-3')
+    elsewhere(server, { kind: 'remove', id: 'id-3' })
+    await settle()
+    server.state.down = false
+    store.getState().retry()
+    await settle()
+    // The one that comes back is pending, as it was here, and is marked when it was.
+    expect(server.state.items).toMatchObject([{ id: 'id-2', name: 'Pan', boughtAt: iso(HOUR) }])
+    expect(store.getState()).toMatchObject({ queue: [], items: server.state.items })
+  })
+
+  it('does not touch the one that was added again by its name', async () => {
+    const { store, server } = await away()
+    elsewhere(server, {
+      kind: 'add',
+      at: iso(),
+      entries: [{ id: 'claude', name: 'Leche', section: 'dairy' }],
+    })
+    store.getState().toggle('id-1')
+    await settle()
+    server.state.down = false
+    store.getState().retry()
+    await settle()
+    expect(server.state.kept).toMatchObject([{ id: 'id-1' }])
+    expect(store.getState().items).toMatchObject([
+      { id: 'id-2', name: 'Pan' },
+      { id: 'claude', name: 'Leche', boughtAt: null },
+    ])
   })
 })

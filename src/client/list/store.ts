@@ -15,18 +15,25 @@ import { deviceStorage, type KeyValueStorage } from '../storage'
 import { showToast } from '../ui/toast'
 import {
   type AddFeedback,
+  type Aliases,
   addInput,
-  applyOp,
+  answeredIds,
   applyOps,
   applyResponse,
+  applyShown,
+  currentId,
   describeAdd,
-  inStep,
   type ListOp,
   type NewEntry,
+  NO_ALIASES,
   nameTaken,
   type OpResponse,
+  reapply,
   rememberAdded,
   rememberCorrection,
+  updateOp,
+  waitingId,
+  withIds,
 } from './ops'
 import { type Queued, readSaved, saveList, saveQueue } from './outbox'
 
@@ -42,6 +49,13 @@ export interface ListState {
   queue: Queued[]
   /** What the screen shows: `base` with `queue` applied. */
   items: Item[]
+  /** What the ids in `queue` stand for in `items`, when it is not their own item. */
+  aliases: Aliases
+  /**
+   * The ids that items on screen had before, and the ones they have now. An
+   * old one is as good as the new one for what follows.
+   */
+  moved: Aliases
   /** Failed attempts in a row to reach the server; the changes wait meanwhile. */
   failures: number
   /** The server could not be reached the last time (or the browser lost the connection). */
@@ -107,6 +121,13 @@ const EMPTY: ListSnapshot = { revision: 0, items: [] }
 export const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 40_000, 60_000] as const
 /** A change the server keeps failing on (500) is given up after this many tries. */
 const SERVER_ERROR_TRIES = 3
+/**
+ * The same for answers that are not from the app: this many and for this long,
+ * since a new version can be starting. Not only a count, which quick taps
+ * would use up, nor only a time, which goes by with the phone put away.
+ */
+const FOREIGN_TRIES = 10
+const FOREIGN_MS = 10 * 60_000
 
 /**
  * The server cannot be reached: no network, or it is down for a moment (the
@@ -127,12 +148,22 @@ function busy(status: number): boolean {
   return status === 408 || status === 429
 }
 
+/**
+ * A 4xx without the reason the app always gives: the proxy answered for it (as
+ * while a new version starts), or the answer came cut. It refuses nothing.
+ */
+function foreign(error: ApiError): boolean {
+  return error.status >= 400 && error.status < 500 && error.code === 'server_error'
+}
+
 const initial = {
   status: 'idle' as ListStatus,
   account: null as string | null,
   base: EMPTY,
   queue: [] as Queued[],
   items: [] as Item[],
+  aliases: NO_ALIASES,
+  moved: NO_ALIASES,
   failures: 0,
   offline: false,
   backlog: false,
@@ -156,8 +187,8 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
   let paused = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let serverErrors = 0
-  // Something else changed the list: the next catch-up fetches it in full.
-  let stale = false
+  /** Answers in a row that were not from the app, and when the first one came. */
+  let strangers = { count: 0, since: 0 }
   // Goes up on reset: answers that arrive for a previous session are ignored.
   let generation = 0
   // The learned sections by key, made again only when the products change.
@@ -167,8 +198,17 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
     const at = (offsetMs = 0) => new Date(now() + offsetMs).toISOString()
     const ops = (queue: Queued[]) => queue.map((queued) => queued.op)
 
-    function setBase(base: ListSnapshot) {
-      set((state) => ({ base, items: applyOps(base.items, ops(state.queue)) }))
+    /** Another copy of the list and what still waits: what the screen shows with them. */
+    function shown(state: ListState, base: ListSnapshot, queue = state.queue, renamed?: Aliases) {
+      const before = { ...state, ops: ops(state.queue) }
+      return { base, queue, ...reapply(before, base.items, ops(queue), renamed) }
+    }
+
+    /** What waits without a change that is over, for the ids it left. */
+    function without(done: Queued, queue: Queued[], renamed: Aliases): Queued[] {
+      return queue
+        .filter((queued) => queued.seq !== done.seq)
+        .map((queued) => ({ ...queued, op: withIds(queued.op, renamed) }))
     }
 
     /**
@@ -206,7 +246,7 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
     function enqueue(op: ListOp) {
       set((state) => ({
         queue: [...state.queue, { seq: ++seq, op }],
-        items: applyOp(state.items, op),
+        ...applyShown(state, op),
       }))
       // Someone is using the list: worth trying now, even if a retry was due later.
       sendNow()
@@ -218,12 +258,26 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       void flush()
     }
 
+    /** The item on screen by its id, or by one it had. */
+    function find(id: string): Item | undefined {
+      const { items, moved } = get()
+      const current = currentId(moved, id)
+      return items.find((item) => item.id === current)
+    }
+
+    /** The id its changes go to the queue with. */
+    function idToQueue(id: string): string {
+      const state = get()
+      return waitingId({ ...state, ops: ops(state.queue) }, id)
+    }
+
     function drop(failed: Queued) {
       set((state) => {
-        const queue = state.queue.filter((queued) => queued.seq !== failed.seq)
+        // What was refused could be in the list already: the rest is for that one.
+        const renamed = applyOps(state.base.items, [failed.op]).aliases
+        const queue = without(failed, state.queue, renamed)
         return {
-          queue,
-          items: applyOps(state.base.items, ops(queue)),
+          ...shown(state, state.base, queue, renamed),
           backlog: state.backlog && queue.length > 0,
         }
       })
@@ -234,8 +288,9 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         case 'add':
           return api.add(op.entries.map(addInput))
         case 'update':
-          // With when it was done here: without signal it can arrive hours later.
-          return api.update(op.id, { ...op.patch, at: op.at })
+          // With when it was done here and how it was left: without signal it
+          // can arrive hours later, with the item gone.
+          return api.update(op.id, { ...op.patch, at: op.at, item: op.item })
         case 'remove':
           return api.remove(op.id)
         case 'clear':
@@ -268,15 +323,27 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         paused = true
         return false
       }
-      if (unreachable(error.status)) set({ offline: true })
+      const away = unreachable(error.status)
+      const notTheApp = !busy(error.status) && foreign(error)
+      if (notTheApp) {
+        const { count, since } = strangers
+        strangers = { count: count + 1, since: count === 0 ? now() : since }
+      } else if (!away) {
+        strangers = { count: 0, since: 0 }
+      }
+      if (away || notTheApp) set({ offline: true })
       else reached()
-      if (unreachable(error.status) || busy(error.status) || error.status >= 500) {
+      if (away || notTheApp || busy(error.status) || error.status >= 500) {
         // Catching up with the server can wait for the next time.
         if (!failed) return false
-        // A change the server itself fails on would block the rest forever.
-        if (error.status >= 500 && !unreachable(error.status)) {
-          if (++serverErrors >= SERVER_ERROR_TRIES) {
+        // What always fails would block the rest forever.
+        if (!away && !busy(error.status)) {
+          const over = notTheApp
+            ? strangers.count >= FOREIGN_TRIES && now() - strangers.since >= FOREIGN_MS
+            : ++serverErrors >= SERVER_ERROR_TRIES
+          if (over) {
             serverErrors = 0
+            strangers = { count: 0, since: 0 }
             drop(failed)
             notify('No se pudo guardar un cambio. Vuelve a intentarlo.')
             return true
@@ -307,14 +374,15 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
               const response = await send(next.op)
               if (mine !== generation) return
               serverErrors = 0
-              if (!inStep(get().base, next.op, response)) stale = true
+              strangers = { count: 0, since: 0 }
+              // All at once, so the device keeps it together: what waits never
+              // points to an id the server did not take.
+              const renamed = answeredIds(next.op, response)
               set((state) => {
                 const base = applyResponse(state.base, next.op, response)
-                const queue = state.queue.filter((queued) => queued.seq !== next.seq)
+                const queue = without(next, state.queue, renamed)
                 return {
-                  base,
-                  queue,
-                  items: applyOps(base.items, ops(queue)),
+                  ...shown(state, base, queue, renamed),
                   failures: 0,
                   offline: !online(),
                   backlog: state.backlog && queue.length > 0,
@@ -322,12 +390,11 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
               })
             } else {
               // Nothing waiting: catch up with changes made elsewhere (Claude, another device).
-              const fresh = await api.get(stale ? undefined : get().base.revision)
+              const fresh = await api.get(get().base.revision)
               if (mine !== generation) return
               reached()
-              stale = false
               if (fresh) {
-                setBase(fresh)
+                set((state) => shown(state, fresh))
                 void refreshProducts()
               }
               if (get().queue.length === 0) return
@@ -375,7 +442,7 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
             base: saved.base,
             products: saved.products,
             queue: saved.queue,
-            items: applyOps(saved.base.items, ops(saved.queue)),
+            ...applyOps(saved.base.items, ops(saved.queue)),
             backlog: saved.queue.length > 0,
           })
         } else {
@@ -399,9 +466,8 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
           // Changes still waiting go on top of the newer copy: a revision
           // that came meanwhile (Claude, another device) and what was done
           // here, together. On the same item the last change wins, as on the server.
-          if (snapshot) setBase(snapshot)
+          if (snapshot) set((state) => shown(state, snapshot))
           if (fresh && get().queue.length === 0) set({ products: fresh.products })
-          stale = false
           set({ status: 'ready', offline: !online() })
         } catch (error) {
           if (mine !== generation) return
@@ -443,20 +509,22 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       },
 
       toggle(id) {
-        const item = get().items.find((candidate) => candidate.id === id)
+        const item = find(id)
         if (!item) return null
-        enqueue({ kind: 'update', at: at(), id, patch: { bought: item.boughtAt === null } })
-        return get().items.find((candidate) => candidate.id === id) ?? null
+        enqueue(updateOp(item, { bought: item.boughtAt === null }, at(), idToQueue(id)))
+        return find(id) ?? null
       },
 
       update(id, patch) {
-        const item = get().items.find((candidate) => candidate.id === id)
+        const item = find(id)
         if (!item) return 'not_found'
         const clean: ItemPatch = { ...patch }
         if (patch.name !== undefined) clean.name = cleanName(patch.name)
         if (patch.quantity !== undefined) clean.quantity = collapse(patch.quantity)
-        if (clean.name !== undefined && nameTaken(get().items, clean.name, id)) return 'name_taken'
-        enqueue({ kind: 'update', at: at(), id, patch: clean })
+        if (clean.name !== undefined && nameTaken(get().items, clean.name, item.id)) {
+          return 'name_taken'
+        }
+        enqueue(updateOp(item, clean, at(), idToQueue(id)))
         // Moved by hand: the list learns it at once, as the server will.
         const { section } = clean
         if (section !== undefined && section !== item.section) {
@@ -469,20 +537,24 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
       },
 
       remove(id) {
-        const item = get().items.find((candidate) => candidate.id === id)
+        const item = find(id)
         if (!item) return null
-        enqueue({ kind: 'remove', id })
+        enqueue({ kind: 'remove', id: idToQueue(id) })
         return item
       },
 
       restore(items) {
+        const { items: onScreen, moved } = get()
+        // Over its name added again it stays pending, as on screen: also if
+        // that one is gone when this arrives, so marking it then still counts.
+        const again = (item: Item) => nameTaken(onScreen, item.name, currentId(moved, item.id))
         addChunks(
           items.map((item) => ({
-            id: item.id,
+            id: idToQueue(item.id),
             name: item.name,
             quantity: item.quantity,
             section: item.section,
-            boughtAt: item.boughtAt,
+            boughtAt: again(item) ? null : item.boughtAt,
             createdAt: item.createdAt,
           })),
         )
@@ -528,7 +600,7 @@ export function createListStore(deps: Partial<ListDeps> = {}) {
         loading = false
         paused = false
         serverErrors = 0
-        stale = false
+        strangers = { count: 0, since: 0 }
         set(initial)
       },
     }

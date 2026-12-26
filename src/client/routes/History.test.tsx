@@ -377,7 +377,7 @@ describe('with changes of the list still to be sent', () => {
     let answer = monthOfHistory('2026-12')
     setup('/historial', {
       'GET /api/purchases': () => jsonResponse(answer),
-      'DELETE /api/items/:id': () => sending.response,
+      'DELETE /api/items/:id': async () => (await sending.response).clone(),
     })
     await screen.findByText('Todavía no hay compras este mes.')
     expect(screen.getByRole('status')).toBeEmptyDOMElement()

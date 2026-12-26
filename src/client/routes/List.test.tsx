@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
@@ -10,7 +10,7 @@ import { usePwa } from '../pwa/state'
 import { type Handler, mockApi } from '../test/fetch'
 import { fakeListServer } from '../test/listServer'
 import { Toaster } from '../ui/Toaster'
-import { dismissToast } from '../ui/toast'
+import { dismissToast, useToast } from '../ui/toast'
 import { List, restoredMessage } from './List'
 
 const T0 = Date.UTC(2026, 11, 5, 12)
@@ -412,6 +412,25 @@ describe('the list screen', () => {
     expect(screen.queryByText(/Sin conexión/)).not.toBeInTheDocument()
   })
 
+  it('takes away quietly what was marked when someone had removed it', async () => {
+    const { server, api, user } = setup([item('a', 'Leche'), item('b', 'Pan')])
+    const milk = await screen.findByRole('checkbox', { name: 'Leche' })
+    server.state.items = server.state.items.filter((i) => i.id !== 'a')
+    server.state.revision++
+    await user.click(milk)
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Comprado/ })).not.toBeInTheDocument(),
+    )
+    expect(names()).toEqual(['Pan'])
+    // With how it was left, so the purchase is kept all the same.
+    expect(api.calls.find((call) => call.key === 'PATCH /api/items/a')?.body).toMatchObject({
+      bought: true,
+      item: { name: 'Leche', quantity: '', section: 'aisles', boughtAt: expect.any(String) },
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(useToast.getState().toast).toBeNull()
+  })
+
   it('picks up by itself what changed elsewhere, on coming back to the app', async () => {
     const { server } = setup([item('a', 'Leche')])
     expect(await screen.findByRole('checkbox', { name: 'Leche' })).toBeInTheDocument()
@@ -432,6 +451,146 @@ describe('the list screen', () => {
     online = true
     await user.click(screen.getByRole('button', { name: 'Reintentar' }))
     expect(await screen.findByRole('checkbox', { name: 'Leche' })).toBeInTheDocument()
+  })
+})
+
+describe('an item added without signal that the list already had', () => {
+  const rowOf = (name: string) =>
+    screen.getByRole('checkbox', { name }).closest<HTMLElement>('[data-item-id]')
+
+  /** Leche, added here with no connection, when Claude has just added it too. */
+  async function away(name = 'Leche') {
+    let online = true
+    const { server, api, user } = setup([item('pan', 'Pan')], (fake) =>
+      Object.fromEntries(
+        Object.entries(fake.routes).map(([route, answer]): [string, Handler] => [
+          route,
+          (init, url) => (online ? answer(init, url) : offline(init, url)),
+        ]),
+      ),
+    )
+    await screen.findByRole('checkbox', { name: 'Pan' })
+    online = false
+    const milk = item('claude', name, { quantity: '1 galón', section: 'dairy' })
+    server.state.items = [...server.state.items, milk]
+    server.state.revision++
+    await user.type(screen.getByLabelText('Añadir a la lista'), 'leche{Enter}')
+    await screen.findByText('Sin conexión · 1 cambio por enviar')
+    expect(rowOf('Leche')?.dataset.itemId).not.toBe('claude')
+
+    /** The signal is back, and everything is sent. */
+    async function comeBack() {
+      online = true
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => expect(useList.getState()).toMatchObject({ queue: [] }))
+      await vi.waitFor(() => expect(screen.queryByText(/conexión|Enviando/)).toBeNull())
+    }
+    const milkOnServer = () => server.state.items.filter((i) => i.id !== 'pan')
+    return { server, api, user, comeBack, milkOnServer }
+  }
+
+  it('keeps the sheet open, with what was typed, and saves it in the one there is', async () => {
+    const { api, user, comeBack, milkOnServer } = await away()
+    await user.click(screen.getByRole('button', { name: 'Editar Leche' }))
+    const sheet = screen.getByRole('dialog', { name: 'Editar Leche' })
+    const quantity = within(sheet).getByLabelText('Cantidad')
+    await user.type(quantity, '3 lit')
+    await comeBack()
+
+    expect(rowOf('Leche, 1 galón')?.dataset.itemId).toBe('claude')
+    expect(screen.getByRole('dialog', { name: 'Editar Leche' })).toBe(sheet)
+    // The very same field: the cursor and the keyboard of the phone stay too.
+    expect(quantity).toHaveFocus()
+    await user.keyboard('ros')
+    expect(quantity).toHaveValue('3 litros')
+    await user.click(within(sheet).getByRole('button', { name: 'Listo' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(names()).toEqual(['Leche, 3 litros', 'Pan'])
+    // The «⋯» that opened it is another element now: the focus goes back to it.
+    expect(screen.getByRole('button', { name: 'Editar Leche' })).toHaveFocus()
+    await vi.waitFor(() =>
+      expect(milkOnServer()).toMatchObject([{ id: 'claude', quantity: '3 litros' }]),
+    )
+    expect(api.calls.filter((call) => call.key.startsWith('PATCH'))).toMatchObject([
+      { key: 'PATCH /api/items/claude' },
+    ])
+  })
+
+  it('saves from the sheet only what was changed in it', async () => {
+    const { user, comeBack, milkOnServer } = await away('Leches')
+    await user.click(screen.getByRole('button', { name: 'Editar Leche' }))
+    await comeBack()
+    const sheet = screen.getByRole('dialog', { name: 'Editar Leches' })
+    await user.click(within(sheet).getByRole('button', { name: 'Pasillos' }))
+    await user.click(within(sheet).getByRole('button', { name: 'Listo' }))
+    // What Claude had written was not seen on opening the sheet: it stays.
+    expect(names(section('Pasillos · 2'))).toEqual(['Pan', 'Leches, 1 galón'])
+    await vi.waitFor(() =>
+      expect(milkOnServer()).toMatchObject([
+        { name: 'Leches', quantity: '1 galón', section: 'aisles' },
+      ]),
+    )
+  })
+
+  it('deletes the one there is from the sheet, and «Deshacer» brings it back once', async () => {
+    const { user, comeBack, milkOnServer } = await away()
+    await user.click(screen.getByRole('button', { name: 'Editar Leche' }))
+    await comeBack()
+    await user.click(screen.getByRole('button', { name: 'Borrar' }))
+    expect(names()).toEqual(['Pan'])
+    await vi.waitFor(() => expect(milkOnServer()).toEqual([]))
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    expect(names()).toEqual(['Leche, 1 galón', 'Pan'])
+    await vi.waitFor(() => expect(milkOnServer()).toMatchObject([{ id: 'claude' }]))
+  })
+
+  it('keeps «Deshacer» working when it was deleted before knowing it', async () => {
+    const { user, comeBack, milkOnServer } = await away()
+    await user.click(screen.getByRole('button', { name: 'Editar Leche' }))
+    await user.click(screen.getByRole('button', { name: 'Borrar' }))
+    await comeBack()
+    expect(milkOnServer()).toEqual([])
+    expect(names()).toEqual(['Pan'])
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    expect(names()).toEqual(['Leche', 'Pan'])
+    expect(screen.getByRole('checkbox', { name: 'Leche' })).toHaveFocus()
+    expect(live()).toHaveTextContent('Leche vuelve a la lista')
+    await vi.waitFor(() => expect(milkOnServer()).toMatchObject([{ id: 'claude' }]))
+    expect(names()).toEqual(['Leche', 'Pan'])
+  })
+
+  it('keeps the focus where it was: on its row, or on its «⋯»', async () => {
+    const first = await away()
+    screen.getByRole('checkbox', { name: 'Leche' }).focus()
+    await first.comeBack()
+    expect(screen.getByRole('checkbox', { name: 'Leche, 1 galón' })).toHaveFocus()
+
+    cleanup()
+    useList.getState().reset()
+    const second = await away()
+    screen.getByRole('button', { name: 'Editar Leche' }).focus()
+    await second.comeBack()
+    expect(rowOf('Leche, 1 galón')?.dataset.itemId).toBe('claude')
+    expect(screen.getByRole('button', { name: 'Editar Leche' })).toHaveFocus()
+  })
+
+  it('does not take the focus from anywhere else', async () => {
+    const { comeBack } = await away()
+    const field = screen.getByLabelText('Añadir a la lista')
+    expect(field).toHaveFocus()
+    await comeBack()
+    expect(field).toHaveFocus()
+  })
+
+  it('keeps the highlight of what was just added', async () => {
+    const { comeBack } = await away()
+    const highlight = rowOf('Leche')?.className
+    expect(highlight).toContain('flash')
+    await comeBack()
+    expect(rowOf('Leche, 1 galón')?.className).toBe(highlight)
   })
 })
 

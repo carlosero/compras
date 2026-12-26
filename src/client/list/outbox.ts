@@ -37,6 +37,8 @@ const itemSchema = z.object({
   updatedAt: time,
 })
 
+const seenSchema = itemSchema.pick({ name: true, quantity: true, section: true, boughtAt: true })
+
 const listSchema = z.object({
   base: z.object({ revision: z.number().int().nonnegative(), items: z.array(itemSchema) }),
   products: z.array(
@@ -66,6 +68,8 @@ const opSchema = z.discriminatedUnion('kind', [
       section: section.optional(),
       bought: z.boolean().optional(),
     }),
+    // Not in what an older version of the app left waiting.
+    item: seenSchema.optional(),
   }),
   z.object({ kind: z.literal('remove'), id: z.string() }),
   z.object({ kind: z.literal('clear'), scope: z.enum(['bought', 'all']) }),

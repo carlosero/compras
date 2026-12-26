@@ -1,8 +1,10 @@
-import type { AddItemInput, ClearScope, Item, UpdateItemBody } from '../../shared/item'
+import type { AddItemInput, AddResult, ClearScope, Item, UpdateItemBody } from '../../shared/item'
 import { learnedSections, type Product } from '../../shared/products'
 import { classify } from '../../shared/sections/classify'
 import {
   applyOp,
+  applyOps,
+  currentId,
   describeAdd,
   type ListOp,
   nameTaken,
@@ -12,8 +14,25 @@ import {
 import { type Handler, jsonResponse } from './fetch'
 
 const body = (init: RequestInit | undefined): unknown => JSON.parse(String(init?.body ?? '{}'))
+const differ = (a: Item[], b: Item[]) => JSON.stringify(a) !== JSON.stringify(b)
 const lastSegment = (url: string) =>
   decodeURIComponent(new URL(url, 'http://localhost').pathname.split('/').pop() ?? '')
+
+/** What adding does to a list, as the server answers: one result for each entry, in order. */
+export function addResults(items: Item[], op: Extract<ListOp, { kind: 'add' }>): AddResult[] {
+  let before = items
+  return op.entries.map((entry) => {
+    const one = { ...op, entries: [entry] }
+    const after = applyOps(before, [one])
+    const id = currentId(after.aliases, entry.id)
+    const item = after.items.find((candidate) => candidate.id === id) as Item
+    // An id that was there is a retry: it says nothing new.
+    const retry = before.some((known) => known.id === entry.id)
+    const outcome = retry ? undefined : describeAdd(before, one)[0]?.outcome
+    before = after.items
+    return { item, outcome: outcome ?? 'unchanged' }
+  })
+}
 
 /**
  * A list server in memory with the same rules as the real one (sections and
@@ -27,7 +46,7 @@ export function fakeListServer(items: Item[] = [], products: Product[] = []) {
   function change(op: ListOp): Item[] {
     const before = state.items
     state.items = applyOp(before, op)
-    if (JSON.stringify(before) !== JSON.stringify(state.items)) state.revision++
+    if (differ(before, state.items)) state.revision++
     return before
   }
 
@@ -56,17 +75,15 @@ export function fakeListServer(items: Item[] = [], products: Product[] = []) {
           !entries.some((entry) => entry.id === f.id && entry.createdAt),
       )
       state.products = rememberAdded(state.products, taught, op.at)
-      const results = feedback.map((entry) => ({
-        outcome: entry.outcome,
-        item: state.items.find((candidate) => candidate.id === entry.id),
-      }))
-      return jsonResponse({ revision: state.revision, results })
+      return jsonResponse({ revision: state.revision, results: addResults(before, op) })
     },
     'PATCH /api/items/:id': (init, url) => {
       const id = lastSegment(url)
       // When it was done on the device; an older app does not say it: now.
-      const { at = new Date().toISOString(), ...patch } = body(init) as UpdateItemBody
+      const { at = new Date().toISOString(), item: seen, ...patch } = body(init) as UpdateItemBody
       if (!state.items.some((candidate) => candidate.id === id)) {
+        // What was bought goes to the history (not here), without coming back to the list.
+        if (seen) return jsonResponse({ revision: state.revision, item: null, changed: false })
         return jsonResponse(
           { error: 'Ese artículo ya no está en la lista.', code: 'not_found' },
           404,
@@ -83,11 +100,12 @@ export function fakeListServer(items: Item[] = [], products: Product[] = []) {
       if (item.section !== before.find((candidate) => candidate.id === id)?.section) {
         state.products = rememberCorrection(state.products, item, at)
       }
-      return jsonResponse({ revision: state.revision, item })
+      return jsonResponse({ revision: state.revision, item, changed: differ(before, state.items) })
     },
     'DELETE /api/items/:id': (_init, url) => {
-      change({ kind: 'remove', id: lastSegment(url) })
-      return jsonResponse({ revision: state.revision })
+      const before = change({ kind: 'remove', id: lastSegment(url) })
+      const changed = before.length !== state.items.length
+      return jsonResponse({ revision: state.revision, changed })
     },
     'GET /api/products': () => jsonResponse({ products: state.products }),
     'POST /api/list/clear': (init) => {

@@ -27,6 +27,9 @@ interface PurchaseTime {
 /** An item that is, or was until this change, bought. */
 export type BoughtItem = Item & { boughtAt: string }
 
+/** What a purchase keeps of an item, also of one that is no longer in the list. */
+type BoughtDetails = Omit<BoughtItem, 'createdAt' | 'updatedAt'>
+
 export function isBought(item: Item): item is BoughtItem {
   return item.boughtAt !== null
 }
@@ -47,7 +50,7 @@ export class Purchases {
    */
   async bought(
     listId: string,
-    item: BoughtItem,
+    item: BoughtDetails,
     timeZone: string | null,
     markedAt: string,
   ): Promise<void> {
@@ -71,6 +74,21 @@ export class Purchases {
   }
 
   /**
+   * If the item has a purchase less than 12 hours from `at`, before or after:
+   * for an item that is no longer in the list, marking it is about that one.
+   */
+  async hasNear(listId: string, itemId: string, at: string): Promise<boolean> {
+    const rows = await this.sql.query(
+      `SELECT 1 FROM purchases
+       WHERE list_id = $1 AND item_id = $2
+         AND abs(extract(epoch FROM bought_at - $3::timestamptz)) * 1000 < $4
+       LIMIT 1`,
+      [listId, itemId, at, CORRECTION_WINDOW_MS],
+    )
+    return rows.length > 0
+  }
+
+  /**
    * Bought to pending: soon after, it was a mistake; later, it is needed again.
    * Unmarked without signal and bought since from elsewhere, it was about an
    * earlier purchase: this one stays.
@@ -85,10 +103,25 @@ export class Purchases {
   }
 
   /**
+   * The same for an item that is no longer bought there, or not even in the
+   * list. Only the purchase made at `boughtAt`, as the device said it or as it was kept: a retry finds
+   * nothing, and does not take back an earlier one.
+   */
+  async takeBack(listId: string, itemId: string, boughtAt: string, at: string): Promise<void> {
+    await this.sql.query(
+      `DELETE FROM purchases
+       WHERE list_id = $1 AND item_id = $2 AND $3::timestamptz IN (bought_at, marked_at)
+         AND extract(epoch FROM $4::timestamptz - bought_at) * 1000 >= $5
+         AND extract(epoch FROM $4::timestamptz - bought_at) * 1000 < $6`,
+      [listId, itemId, boughtAt, at, -CLOCK_SKEW_MS, CORRECTION_WINDOW_MS],
+    )
+  }
+
+  /**
    * Edited while bought: soon after, its purchase was that too (and also if it
    * was edited before buying it and arrives now). Its date never changes.
    */
-  async edited(listId: string, item: BoughtItem, at: string): Promise<void> {
+  async edited(listId: string, item: BoughtDetails, at: string): Promise<void> {
     const purchase = await this.correctable(listId, item, at)
     if (!purchase) return
     await this.sql.query(
@@ -106,7 +139,7 @@ export class Purchases {
    */
   private async correctable(
     listId: string,
-    item: BoughtItem,
+    item: BoughtDetails,
     at: string,
   ): Promise<{ id: PurchaseTime['id']; elapsed: number } | null> {
     const [purchase] = await this.sql.query<PurchaseTime>(

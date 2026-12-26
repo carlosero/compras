@@ -47,9 +47,8 @@ export function ItemSheet({ item, onClose, onSave, onDelete }: ItemSheetProps) {
         ) : null
       }
     >
-      {item ? (
-        <ItemForm key={item.id} id={formId} item={item} onSave={onSave} onDone={onClose} />
-      ) : null}
+      {/* Without a key: the item can change its id meanwhile, and what was typed stays. */}
+      {item ? <ItemForm id={formId} item={item} onSave={onSave} onDone={onClose} /> : null}
     </Dialog>
   )
 }
@@ -62,14 +61,16 @@ interface ItemFormProps {
 }
 
 function ItemForm({ id, item, onSave, onDone }: ItemFormProps) {
-  const [name, setName] = useState(item.name)
-  const [quantity, setQuantity] = useState(item.quantity)
-  const [section, setSection] = useState<SectionId>(item.section)
+  // As it was on opening: what changes elsewhere meanwhile is not an edit made here.
+  const [opened] = useState(item)
+  const [name, setName] = useState(opened.name)
+  const [quantity, setQuantity] = useState(opened.quantity)
+  const [section, setSection] = useState<SectionId>(opened.section)
   const [error, setError] = useState<string | null>(null)
   // Moving it teaches the list: say so while choosing.
-  const shownName = itemKey(name) ? cleanName(name) : item.name
+  const shownName = itemKey(name) ? cleanName(name) : opened.name
   const hint =
-    section === item.section
+    section === opened.section
       ? ''
       : `La próxima vez, «${shownName}» irá directo a ${sectionLabel(section)}.`
 
@@ -81,10 +82,10 @@ function ItemForm({ id, item, onSave, onDone }: ItemFormProps) {
       return
     }
     const patch: ItemPatch = {}
-    if (newName !== item.name) patch.name = newName
+    if (newName !== opened.name) patch.name = newName
     const newQuantity = collapse(quantity)
-    if (newQuantity !== item.quantity) patch.quantity = newQuantity
-    if (section !== item.section) patch.section = section
+    if (newQuantity !== opened.quantity) patch.quantity = newQuantity
+    if (section !== opened.section) patch.section = section
     if (Object.keys(patch).length > 0 && onSave(item, patch) === 'name_taken') {
       setError(`Ya hay «${newName}» en la lista.`)
       return

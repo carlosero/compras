@@ -259,14 +259,14 @@ describe('PATCH /api/items/:id', () => {
       revision: 2,
       item: { id, name: 'Leche', quantity: '1 galón', section: 'dairy' },
     })
-    expect(renamed.body.item.updatedAt).toBe(new Date(clock.now).toISOString())
+    expect(renamed.body.item?.updatedAt).toBe(new Date(clock.now).toISOString())
 
     const bought = await ana.update(id, { bought: true })
-    expect(bought.body.item.boughtAt).toBe(new Date(clock.now).toISOString())
+    expect(bought.body.item?.boughtAt).toBe(new Date(clock.now).toISOString())
     clock.now += 1_000
     // Marking again keeps the first time.
     const again = await ana.update(id, { bought: true })
-    expect(again.body.item.boughtAt).toBe(bought.body.item.boughtAt)
+    expect(again.body.item?.boughtAt).toBe(bought.body.item?.boughtAt)
     expect(again.body.revision).toBe(bought.body.revision)
 
     const pending = await ana.update(id, { bought: false, quantity: '' })
@@ -289,7 +289,7 @@ describe('PATCH /api/items/:id', () => {
     expect(res.status).toBe(409)
     expect(res.body).toMatchObject({ code: 'name_taken', error: 'Ya hay «Leches» en la lista.' })
     // Its own name, written differently, is fine.
-    expect((await ana.update(pan, { name: 'PANES' })).body.item.name).toBe('PANES')
+    expect((await ana.update(pan, { name: 'PANES' })).body.item?.name).toBe('PANES')
   })
 
   it('answers 404 for what is not there, and 400 for bad changes', async () => {
@@ -300,6 +300,41 @@ describe('PATCH /api/items/:id', () => {
     expect((await ana.update(id, { name: '' })).status).toBe(400)
     expect((await ana.update(id, { quantity: 'x'.repeat(31) })).status).toBe(400)
     expect((await ana.call('PATCH', `/items/${id}`, { bought: 'sí' })).status).toBe(400)
+  })
+
+  it('refuses an `item` that is not valid, whether it is still in the list or not', async () => {
+    const { ana } = await setup()
+    const id = (await ana.add([{ name: 'Pan' }])).body.results[0]?.item.id ?? ''
+    const before = (await ana.list()).body
+    const item = { name: 'Pan', quantity: '', section: 'aisles', boughtAt: null }
+    for (const bad of [
+      null,
+      { ...item, name: ' ' },
+      { ...item, quantity: 'x'.repeat(31) },
+      { ...item, section: 'otra' },
+      { ...item, boughtAt: 'ayer' },
+      { ...item, boughtAt: undefined },
+    ]) {
+      for (const target of [id, randomUUID()]) {
+        const body = { bought: true, item: bad }
+        const res = await ana.call<ApiErrorBody>('PATCH', `/items/${target}`, body)
+        expect(res).toMatchObject({ status: 400, body: { code: 'bad_request' } })
+      }
+    }
+    expect((await ana.list()).body).toEqual(before)
+  })
+
+  it('does not take `item` for a change of what is still in the list', async () => {
+    const { ana } = await setup()
+    const id = (await ana.add([{ name: 'Pan' }])).body.results[0]?.item.id ?? ''
+    const boughtAt = '2026-12-05T10:00:00.000Z'
+    const item = { name: 'Otra cosa', quantity: '9', section: 'dairy', boughtAt } as const
+    expect((await ana.update(id, { quantity: '2', item })).body.item).toMatchObject({
+      name: 'Pan',
+      quantity: '2',
+      section: 'aisles',
+      boughtAt: null,
+    })
   })
 })
 

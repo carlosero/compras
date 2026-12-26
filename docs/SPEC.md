@@ -44,7 +44,7 @@ Mover un artículo de sección le enseña a la lista: la próxima vez irá direc
 ## Artículos
 
 - **Nombre** (hasta 80 caracteres) y **cantidad** opcional (texto libre, hasta 30: «2», «1 galón», «500 g»).
-- Al escribir, una cantidad al principio o un «x2» al final se separan solos: «2 aguacates» → Aguacates · 2; «1 galón de leche» → Leche · 1 galón; «tortillas x3» → Tortillas · 3.
+- Al escribir, una cantidad al principio o un «x2» al final se separan solos: «2 aguacates» → Aguacates · 2; «1 galón de leche» → Leche · 1 galón; «tortillas x3» → Tortillas · 3. También con medios: «un kilo y medio de carne molida» → Carne molida · 1 kilo y medio; «1 1/2 kg de arroz» → Arroz · 1 1/2 kg.
 - Se pueden añadir varios a la vez, separados por comas o saltos de línea: «leche, huevos, 2 aguacates».
 - **Sin duplicados.** Si añades algo que ya está pendiente, no se repite: se resalta y, si trae otra cantidad, se actualiza. Si ya estaba comprado, vuelve a pendiente.
 - **Estado:** pendiente o comprado. Lo comprado se queda tachado al final hasta que lo quitas.
@@ -162,6 +162,8 @@ Cuando Claude pide acceso: «Claude quiere usar tu lista de compras» y lo que p
 - La app instalada abre aunque no haya conexión, con la última cuenta que entró en ese teléfono, y muestra la última lista que vio.
 - Marcar, añadir, editar y borrar funcionan sin conexión: los cambios esperan en el teléfono (aunque se cierre la app) y se envían solos al volver la señal.
 - Si mientras tanto la lista cambió en otro sitio (por ejemplo, Claude añadió algo), se juntan las dos cosas; si los dos tocaron el mismo artículo, gana el último cambio.
+- Si añades sin señal algo que Claude ya había añadido, queda uno solo, con lo que le hiciste después (marcarlo, editarlo o borrarlo).
+- Si marcas algo sin señal y mientras tanto se quitó de la lista en otro sitio, no vuelve a la lista, pero la compra queda en el historial.
 - Con conexión y la app a la vista, la lista se actualiza sola.
 - El historial sí necesita señal: no se guarda en el teléfono. Lo que marques sin ella entra en él al enviarse.
 
@@ -180,7 +182,7 @@ Y así se guarda:
 - **«Compré café» cuenta aunque no estuviera en la lista.** Claude lo apunta ya comprado: queda en «Comprado» y en el historial, en la sección que le toca y con su cantidad si la dices («compré 2 cafés»). Si el nombre coincide con varios artículos de la lista, o no queda claro que sea un solo artículo («arroz, 1 kg», «una docena»), no apunta nada y lo dice.
 - **Se corrige durante 12 horas.** Si desmarcas algo antes, fue un error y esa compra se borra; si cambias su nombre, su cantidad o su sección mientras sigue comprado, la compra cambia también. Pasadas las 12 horas el historial se queda como está: desmarcar es que hace falta otra vez.
 - **Limpiar la lista no lo toca.** Volver a añadir algo comprado, «Borrar», «Quitar comprados» y «Vaciar la lista» dejan sus compras guardadas, y «Deshacer» no las repite.
-- **Cuenta la hora del toque.** Lo que marcas sin señal queda con la hora en que lo tocaste, no con la hora en que se envía.
+- **Cuenta la hora del toque.** Lo que marcas sin señal queda con la hora en que lo tocaste, no con la hora en que se envía. Cuenta una sola vez, aunque el envío se repita o Claude también lo marcara antes de quitarlo de la lista.
 - **El día es el de donde está tu teléfono:** lo comprado la última noche del mes cuenta en ese mes, y lo ya guardado no cambia de día si luego viajas. Lo que marca Claude usa la última zona horaria que dijo la app.
 - Lo que ya estaba en «Comprado» al llegar esta función entra como primeras compras, con su fecha.
 

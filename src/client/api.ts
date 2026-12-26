@@ -58,19 +58,40 @@ export interface RequestOptions {
 }
 
 /**
- * An answer that takes longer than this is taken as lost, as with no
- * connection: with bad signal a request can hang for minutes, and the
- * changes of the list wait behind it. They are tried again later.
+ * An answer that takes longer than this to arrive whole is taken as lost, as
+ * with no connection: with bad signal a request can hang for minutes, also
+ * halfway through the body, and the changes of the list wait behind it. They
+ * are tried again later.
  */
 export const REQUEST_TIMEOUT_MS = 20_000
 
-/** The raw answer, for callers that need the status or headers (ETag, 304). */
+/** An answer that arrived whole, with its body already read. */
+export interface Answer {
+  status: number
+  ok: boolean
+  /** The JSON of the body; undefined when there is none, or an error came without it. */
+  data: unknown
+}
+
+async function readBody(res: Response): Promise<unknown> {
+  if (res.status === 204 || res.status === 304) return undefined
+  try {
+    return await res.json()
+  } catch (error) {
+    // The status of an error already says enough. Without the body of a good
+    // answer there is no answer: it was cut, or it is the page of a Wi-Fi portal.
+    if (res.ok) throw error
+    return undefined
+  }
+}
+
+/** The answer as it came, for callers that need the status (304). */
 export async function send(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
   options: RequestOptions = {},
-): Promise<Response> {
+): Promise<Answer> {
   const { signal } = options
   const controller = new AbortController()
   const stop = () => controller.abort(signal?.reason)
@@ -78,7 +99,7 @@ export async function send(
   signal?.addEventListener('abort', stop)
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
   try {
-    return await fetch(`/api${path}`, {
+    const res = await fetch(`/api${path}`, {
       method,
       // Always JSON: the server rejects writes that are not (CSRF guard).
       headers: {
@@ -90,8 +111,12 @@ export async function send(
       credentials: 'same-origin',
       signal: controller.signal,
     })
-  } catch (error) {
-    if (signal?.aborted) throw error
+    const data = await readBody(res)
+    // An error whose body stopped halfway because the caller asked.
+    signal?.throwIfAborted()
+    return { status: res.status, ok: res.ok, data }
+  } catch {
+    if (signal?.aborted) throw signal.reason
     throw new ApiError(0, null, 'No hay conexión con el servidor.')
   } finally {
     clearTimeout(timer)
@@ -99,14 +124,13 @@ export async function send(
   }
 }
 
-/** Turns a failed response into an ApiError (and reports a lost session). */
-export async function failure(res: Response, path: string): Promise<ApiError> {
-  const data: unknown = await res.json().catch(() => null)
-  if (res.status === 401 && !path.startsWith('/auth/')) unauthorizedHandler?.()
+/** Turns a failed answer into an ApiError (and reports a lost session). */
+export function failure({ status, data }: Answer, path: string): ApiError {
+  if (status === 401 && !path.startsWith('/auth/')) unauthorizedHandler?.()
   return new ApiError(
-    res.status,
+    status,
     isErrorBody(data) ? data : null,
-    `El servidor respondió con un error (${res.status}).`,
+    `El servidor respondió con un error (${status}).`,
   )
 }
 
@@ -116,10 +140,9 @@ export async function request<T>(
   body?: unknown,
   options: RequestOptions = {},
 ): Promise<T> {
-  const res = await send(method, path, body, options)
-  if (!res.ok) throw await failure(res, path)
-  if (res.status === 204) return undefined as T
-  return (await res.json()) as T
+  const answer = await send(method, path, body, options)
+  if (!answer.ok) throw failure(answer, path)
+  return answer.data as T
 }
 
 export const authApi = {
@@ -148,10 +171,10 @@ export const listApi = {
   async get(revision?: number): Promise<ListSnapshot | null> {
     const headers = timeZoneHeader()
     if (revision !== undefined) headers['if-none-match'] = `"${revision}"`
-    const res = await send('GET', '/list', undefined, { headers })
-    if (res.status === 304) return null
-    if (!res.ok) throw await failure(res, '/list')
-    return (await res.json()) as ListSnapshot
+    const answer = await send('GET', '/list', undefined, { headers })
+    if (answer.status === 304) return null
+    if (!answer.ok) throw failure(answer, '/list')
+    return answer.data as ListSnapshot
   },
   add: (items: AddItemInput[]) => request<AddItemsResponse>('POST', '/items', { items }),
   update: (id: string, patch: UpdateItemBody) =>

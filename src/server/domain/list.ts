@@ -12,6 +12,7 @@ import {
   MAX_ITEMS_PER_LIST,
   planAdd,
   type RemoveItemResponse,
+  type SeenItem,
   type UpdateItemResponse,
 } from '../../shared/item'
 import { findItem, type ItemMatch } from '../../shared/match'
@@ -191,7 +192,7 @@ export class Lists {
   private change<T>(
     listId: string,
     fn: (tx: Sql, timeZone: string | null) => Promise<{ changed: boolean; value: T }>,
-  ): Promise<{ revision: number; value: T }> {
+  ): Promise<{ revision: number; changed: boolean; value: T }> {
     return this.sql.transaction(async (tx) => {
       const [list] = await tx.query<{ revision: string | number; time_zone: string | null }>(
         'SELECT revision, time_zone FROM lists WHERE id = $1 FOR UPDATE',
@@ -199,12 +200,12 @@ export class Lists {
       )
       if (!list) throw new Error(`List ${listId} does not exist`)
       const { changed, value } = await fn(tx, list.time_zone)
-      if (!changed) return { revision: Number(list.revision), value }
+      if (!changed) return { revision: Number(list.revision), changed, value }
       const [bumped] = await tx.query<{ revision: string | number }>(
         'UPDATE lists SET revision = revision + 1 WHERE id = $1 RETURNING revision',
         [listId],
       )
-      return { revision: Number(bumped?.revision), value }
+      return { revision: Number(bumped?.revision), changed, value }
     })
   }
 
@@ -347,25 +348,35 @@ export class Lists {
    * Renames, changes the quantity or the section, or marks as bought or
    * pending. A change of section is a correction the list remembers. `at` is
    * when it was done on the device, for the purchase: without signal it can
-   * arrive hours later. Without it, now.
+   * arrive hours later. Without it, now. `seen` is how the device left the
+   * item: if it is no longer in the list, only its purchase changes (see
+   * updateGone) and the answer has no item. Without it, it is not found.
    */
   async updateItem(
     listId: string,
     id: string,
     patch: ItemPatch,
     at?: string,
+    seen?: SeenItem,
   ): Promise<UpdateItemResponse | 'not_found' | 'name_taken'> {
-    const { revision, value } = await this.change(
+    const { revision, changed, value } = await this.change(
       listId,
       async (
         tx,
         timeZone,
-      ): Promise<{ changed: boolean; value: Item | 'not_found' | 'name_taken' }> => {
+      ): Promise<{ changed: boolean; value: Item | null | 'not_found' | 'name_taken' }> => {
         const [current] = await tx.query<ItemRow>(
           `SELECT ${COLUMNS} FROM items WHERE list_id = $1 AND id = $2`,
           [listId, id],
         )
-        if (!current) return { changed: false, value: 'not_found' }
+        const now = this.timestamp()
+        const doneAt = at === undefined ? now : this.notAfterNow(at)
+        if (!current) {
+          if (!seen) return { changed: false, value: 'not_found' }
+          const when = { doneAt, markedAt: at ?? now, timeZone }
+          await this.updateGone(tx, listId, { ...seen, id }, patch.bought, when)
+          return { changed: false, value: null }
+        }
 
         const name = patch.name ?? current.name
         const key = itemKey(name)
@@ -378,8 +389,6 @@ export class Lists {
         }
 
         const before = toItem(current)
-        const now = this.timestamp()
-        const doneAt = at === undefined ? now : this.notAfterNow(at)
         const quantity = patch.quantity ?? before.quantity
         const section = patch.section ?? before.section
         const boughtAt =
@@ -388,6 +397,11 @@ export class Lists {
             : patch.bought
               ? (before.boughtAt ?? doneAt)
               : null
+        // Unmarked without signal, and added again from elsewhere since: it is
+        // pending already, but the purchase that was a mistake is still there.
+        if (patch.bought === false && !isBought(before) && seen?.boughtAt) {
+          await new Purchases(tx).takeBack(listId, id, seen.boughtAt, doneAt)
+        }
         if (
           name === before.name &&
           quantity === before.quantity &&
@@ -423,7 +437,34 @@ export class Lists {
         return { changed: true, value: item }
       },
     )
-    return typeof value === 'string' ? value : { revision, item: value }
+    return typeof value === 'string' ? value : { revision, item: value, changed }
+  }
+
+  /**
+   * A change of an item that someone removed meanwhile: what it says of its
+   * purchase still counts. The list, what it learned and its revision stay as
+   * they are, also if the same name was added again: that is another item.
+   */
+  private async updateGone(
+    tx: Sql,
+    listId: string,
+    item: SeenItem & { id: string },
+    bought: boolean | undefined,
+    { doneAt, markedAt, timeZone }: { doneAt: string; markedAt: string; timeZone: string | null },
+  ): Promise<void> {
+    const purchases = new Purchases(tx)
+    if (bought) {
+      // Claude marked it and removed it while the phone had no signal: once is enough.
+      if (await purchases.hasNear(listId, item.id, doneAt)) return
+      await purchases.bought(listId, { ...item, boughtAt: doneAt }, timeZone, markedAt)
+      await purchases.trim(listId)
+    } else if (item.boughtAt === null) {
+      // It was pending: there is no purchase to correct.
+    } else if (bought === false) {
+      await purchases.takeBack(listId, item.id, item.boughtAt, doneAt)
+    } else {
+      await purchases.edited(listId, { ...item, boughtAt: item.boughtAt }, doneAt)
+    }
   }
 
   /** The items of a list in order of arrival, inside a change. */
@@ -558,14 +599,14 @@ export class Lists {
 
   /** Removes an item; removing one that is not there is not an error. */
   async removeItem(listId: string, id: string): Promise<RemoveItemResponse> {
-    const { revision } = await this.change(listId, async (tx) => {
+    const { revision, changed } = await this.change(listId, async (tx) => {
       const rows = await tx.query<{ id: string }>(
         'DELETE FROM items WHERE list_id = $1 AND id = $2 RETURNING id',
         [listId, id],
       )
       return { changed: rows.length > 0, value: null }
     })
-    return { revision }
+    return { revision, changed }
   }
 
   /** Removes what is bought, or everything. */

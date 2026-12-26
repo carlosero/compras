@@ -53,6 +53,12 @@ async function purchasesOf(sql: Sql, email: string) {
   }))
 }
 
+/** The item of an answer, when it is still in the list. */
+function listed({ body }: { body: UpdateItemResponse }): Item {
+  if (!body.item) throw new Error('it is no longer in the list')
+  return body.item
+}
+
 /** The app with one account (and others on demand), and what each does with its list. */
 async function setup(start?: number) {
   const test = await makeTestApp({ start })
@@ -139,7 +145,7 @@ describe('marking as bought', () => {
     const { id } = await ana.add({ name: 'Pan' })
     clock.now += HOUR
     const res = await ana.update(id, { bought: true, at })
-    expect(res.body.item.boughtAt).toBe(iso(clock.now))
+    expect(res.body.item?.boughtAt).toBe(iso(clock.now))
     expect(await ana.purchases()).toMatchObject([
       { boughtAt: iso(clock.now), boughtOn: '2026-12-05' },
     ])
@@ -167,7 +173,7 @@ describe('what does not make another purchase', () => {
     clock.now += MINUTE
     await ana.mark(id, tap)
     const again = await ana.mark(id, clock.now)
-    expect(again.body.item.boughtAt).toBe(iso(tap))
+    expect(again.body.item?.boughtAt).toBe(iso(tap))
     expect(await ana.purchases()).toEqual(once)
   })
 
@@ -182,7 +188,7 @@ describe('what does not make another purchase', () => {
     clock.now += MINUTE
     expect(await ana.add({ name: 'leche' })).toMatchObject({ id, boughtAt: null })
     const retry = await ana.mark(id, tap)
-    expect(retry.body.item.boughtAt).toBe(iso(tap))
+    expect(retry.body.item?.boughtAt).toBe(iso(tap))
     expect(await ana.purchases()).toEqual(once)
   })
 
@@ -197,7 +203,7 @@ describe('what does not make another purchase', () => {
 
     clock.now += MINUTE
     await ana.add({ name: 'Leche' })
-    expect((await ana.mark(id, tap)).body.item.boughtAt).toBe(iso(tap))
+    expect((await ana.mark(id, tap)).body.item?.boughtAt).toBe(iso(tap))
     expect(await ana.purchases()).toEqual(once)
 
     clock.now += MINUTE
@@ -212,7 +218,7 @@ describe('what does not make another purchase', () => {
   ] as const)('«Deshacer» of %s; and unmarking then still takes it back', async (_, how) => {
     const { ana, clock } = await setup()
     const { id } = await ana.add({ name: 'Leche', quantity: '2' })
-    const { item } = (await ana.mark(id, clock.now)).body
+    const item = listed(await ana.mark(id, clock.now))
     const once = await ana.purchases()
     expect(once).toHaveLength(1)
 
@@ -238,7 +244,7 @@ describe('what does not make another purchase', () => {
 
     // The phone is ten minutes ahead: the server cuts the time to its own.
     const tap = clock.now + 10 * MINUTE
-    const { item } = (await ana.mark(id, tap)).body
+    const item = listed(await ana.mark(id, tap))
     expect(item.boughtAt).toBe(iso(clock.now))
     const both = await ana.purchases()
     expect(both).toHaveLength(2)
@@ -272,7 +278,7 @@ describe('back to pending', () => {
     // What counts is when it was tapped, not when it arrives.
     clock.now = tap + 20 * HOUR
     const res = await ana.mark(byTap.id, tap + elapsed, false)
-    expect(res.body.item.boughtAt).toBeNull()
+    expect(res.body.item?.boughtAt).toBeNull()
     expect(await ana.purchases()).toEqual(left ? [leche, pan] : [pan])
 
     // An older app does not say when: it is when it arrives.
@@ -326,7 +332,7 @@ describe('a change made before the purchase, that arrives after it', () => {
 
     clock.now += 30 * MINUTE
     const res = await ana.mark(id, unmarked, false)
-    expect(res.body.item.boughtAt).toBeNull()
+    expect(res.body.item?.boughtAt).toBeNull()
     expect(await ana.purchases()).toEqual(both)
   })
 
@@ -368,7 +374,7 @@ describe('which purchase is the one of a bought item', () => {
     await ana.add({ name: 'Leche' })
 
     // The first change, sent again, brings the first time back.
-    expect((await ana.mark(id, tap)).body.item.boughtAt).toBe(iso(tap))
+    expect((await ana.mark(id, tap)).body.item?.boughtAt).toBe(iso(tap))
     expect(await ana.purchases()).toHaveLength(2)
     await ana.mark(id, clock.now, false)
     expect(await ana.purchases()).toEqual([second])
@@ -378,7 +384,7 @@ describe('which purchase is the one of a bought item', () => {
     const { ana, clock } = await setup()
     const { id } = await ana.add({ name: 'Leche' })
     const tap = clock.now
-    const { item } = (await ana.mark(id, tap)).body
+    const item = listed(await ana.mark(id, tap))
     const once = await ana.purchases()
     clock.now += HOUR
     await ana.remove(id)
@@ -494,6 +500,338 @@ describe('what does not touch the history', () => {
     expect(last).toHaveLength(3)
     await ana.clear('all')
     expect(await ana.purchases()).toEqual(last)
+  })
+})
+
+// Someone removed it while the phone had no signal: the app says how it left it.
+describe('an item that is no longer in the list', () => {
+  type Account = Awaited<ReturnType<typeof setup>>['ana']
+  type Seen = NonNullable<UpdateItemBody['item']>
+
+  const LECHE = { name: 'Leche', quantity: '2', section: 'dairy', boughtAt: null } as const
+
+  /** Marks it as the app does, with the item as it is left on the screen. */
+  const markGone = (who: Account, id: string, at: number, seen: Seen = LECHE) =>
+    who.update(id, { bought: true, at: iso(at), item: { ...seen, boughtAt: iso(at) } })
+
+  /** Back to pending at `at`: the app says when it had been bought. */
+  const unmarkGone = (who: Account, id: string, boughtAt: number, at: number) =>
+    who.update(id, { bought: false, at: iso(at), item: { ...LECHE, boughtAt: iso(boughtAt) } })
+
+  /** Any other change of what was bought at `boughtAt` (null: it was pending). */
+  const editGone = (
+    who: Account,
+    id: string,
+    at: number,
+    patch: { name?: string; quantity?: string; section?: 'aisles' },
+    boughtAt: number | null,
+  ) =>
+    who.update(id, {
+      ...patch,
+      at: iso(at),
+      item: { ...LECHE, ...patch, boughtAt: boughtAt === null ? null : iso(boughtAt) },
+    })
+
+  /** An account whose «Leche» is already gone, never bought. */
+  async function removed(start?: number) {
+    const test = await setup(start)
+    const { id } = await test.ana.add({ name: 'Leche', quantity: '1', section: 'dairy' })
+    await test.ana.remove(id)
+    return { ...test, id }
+  }
+
+  it.each([
+    ['removing it', 'remove'],
+    ['«Vaciar la lista»', 'all'],
+  ] as const)('keeps its purchase after %s, and nothing else changes', async (_, how) => {
+    const { ana, sql, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche', section: 'dairy' })
+    const tap = clock.now + HOUR
+    clock.now += 5 * HOUR
+    await (how === 'remove' ? ana.remove(id) : ana.clear(how))
+    const before = (await ana.list()).body
+    expect(before.items).toEqual([])
+    const products = await sql.query('SELECT * FROM products')
+
+    const seen = { ...LECHE, name: 'Leche de avena', section: 'aisles' } as const
+    const res = await markGone(ana, id, tap, seen)
+    expect(res).toEqual({
+      status: 200,
+      body: { revision: before.revision, item: null, changed: false },
+    })
+    expect(await ana.purchases()).toEqual([
+      {
+        itemId: id,
+        name: 'Leche de avena',
+        nameKey: itemKey('Leche de avena'),
+        quantity: '2',
+        section: 'aisles',
+        boughtAt: iso(tap),
+        boughtOn: '2026-12-05',
+      },
+    ])
+    expect((await ana.list()).body).toEqual(before)
+    expect(await sql.query('SELECT * FROM products')).toEqual(products)
+
+    // What comes behind in the queue still corrects it.
+    await editGone(ana, id, tap + MINUTE, { quantity: '3' }, tap)
+    expect(await ana.purchases()).toMatchObject([{ quantity: '3', boughtAt: iso(tap) }])
+    await unmarkGone(ana, id, tap, tap + 2 * MINUTE)
+    expect(await ana.purchases()).toEqual([])
+  })
+
+  it('counts it on the day of the tap in the time zone of the list', async () => {
+    const lastNight = Date.parse('2026-12-01T02:30:00.000Z')
+    const { ana, clock, id } = await removed(lastNight)
+    await ana.list({ [TIME_ZONE_HEADER]: 'America/New_York' })
+    clock.now += 30 * HOUR
+    await markGone(ana, id, lastNight)
+    expect(await ana.purchases()).toMatchObject([
+      { boughtAt: iso(lastNight), boughtOn: '2026-11-30' },
+    ])
+  })
+
+  it('without the moment of the tap, it is now', async () => {
+    const { ana, clock, id } = await removed()
+    clock.now += HOUR
+    await ana.update(id, { bought: true, item: LECHE })
+    expect(await ana.purchases()).toMatchObject([{ boughtAt: iso(clock.now) }])
+  })
+
+  it('a retry does not make another purchase', async () => {
+    const { ana, clock, id } = await removed()
+    const tap = clock.now
+    await markGone(ana, id, tap)
+    const once = await ana.purchases()
+    expect(once).toHaveLength(1)
+    clock.now += 20 * HOUR
+    expect((await markGone(ana, id, tap)).body.item).toBeNull()
+    expect(await ana.purchases()).toEqual(once)
+  })
+
+  it('nor does one with the clock of the phone far ahead, which is never the future', async () => {
+    const { ana, clock, id } = await removed()
+    const tap = clock.now + 24 * HOUR
+    await markGone(ana, id, tap)
+    const once = await ana.purchases()
+    expect(once).toMatchObject([{ boughtAt: iso(clock.now) }])
+    // By now its time is not cut, and it is more than 12 hours from the first one.
+    clock.now += 30 * HOUR
+    await markGone(ana, id, tap)
+    expect(await ana.purchases()).toEqual(once)
+  })
+
+  it('nor does one of a change that arrived while it was still in the list', async () => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche' })
+    const tap = clock.now
+    await ana.mark(id, tap)
+    const once = await ana.purchases()
+    clock.now += 20 * HOUR
+    await ana.remove(id)
+    await markGone(ana, id, tap)
+    expect(await ana.purchases()).toEqual(once)
+  })
+
+  it.each([
+    ['11:59:59 after the other one is the same', 12 * HOUR - SECOND, 1],
+    ['12:00:00 after is another', 12 * HOUR, 2],
+    ['11:59:59 before is the same', -(12 * HOUR - SECOND), 1],
+    ['12:00:00 before is another', -12 * HOUR, 2],
+  ])('marked from elsewhere too: %s', async (_, elapsed, count) => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche', quantity: '1' })
+    clock.now += 24 * HOUR
+    const elsewhere = clock.now
+    await ana.update(id, { bought: true })
+    await ana.remove(id)
+    const [first] = await ana.purchases()
+
+    clock.now += 24 * HOUR
+    await markGone(ana, id, elsewhere + elapsed)
+    const all = await ana.purchases()
+    expect(all).toHaveLength(count)
+    expect(all[0]).toEqual(first)
+    if (count === 2) {
+      expect(all[1]).toMatchObject({ quantity: '2', boughtAt: iso(elsewhere + elapsed) })
+    }
+  })
+
+  it('the purchase of another item with that name is not its own', async () => {
+    const { ana, clock, id } = await removed()
+    const again = await ana.add({ name: 'Leche' })
+    await ana.mark(again.id, clock.now)
+    await markGone(ana, id, clock.now)
+    expect(await ana.purchases()).toMatchObject([{ itemId: again.id }, { itemId: id }])
+  })
+
+  it.each([
+    ['at 11:59:59 takes the purchase back', 12 * HOUR - SECOND, 0],
+    ['at 12:00:00 leaves it', 12 * HOUR, 1],
+    ['with a clock five minutes behind takes it back', -5 * MINUTE, 0],
+    ['before that leaves it: it was about another one', -(5 * MINUTE + SECOND), 1],
+  ])('unmarking %s', async (_, elapsed, left) => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche' })
+    clock.now += HOUR
+    const tap = clock.now
+    await ana.mark(id, tap)
+    await ana.remove(id)
+    const { revision } = (await ana.list()).body
+
+    clock.now += 24 * HOUR
+    const res = await unmarkGone(ana, id, tap, tap + elapsed)
+    expect(res).toEqual({ status: 200, body: { revision, item: null, changed: false } })
+    expect(await ana.purchases()).toHaveLength(left)
+  })
+
+  it('unmarking it twice (a retry) leaves the purchase before it', async () => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche' })
+    const morning = clock.now
+    await ana.mark(id, morning)
+    const first = await ana.purchases()
+    await ana.add({ name: 'Leche' })
+    clock.now += 8 * HOUR
+    const evening = clock.now
+    await ana.mark(id, evening)
+    expect(await ana.purchases()).toHaveLength(2)
+    await ana.remove(id)
+
+    for (let send = 0; send < 2; send++) {
+      await unmarkGone(ana, id, evening, evening + MINUTE)
+      expect(await ana.purchases()).toEqual(first)
+    }
+  })
+
+  it('unmarking what did not count, for being near another one, leaves that one', async () => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche' })
+    await ana.mark(id, clock.now)
+    await ana.remove(id)
+    const claude = await ana.purchases()
+    clock.now += HOUR
+    await markGone(ana, id, clock.now)
+    await unmarkGone(ana, id, clock.now, clock.now + MINUTE)
+    expect(await ana.purchases()).toEqual(claude)
+  })
+
+  it('takes back one marked with a clock that runs ahead', async () => {
+    const { ana, clock, id } = await removed()
+    const tap = clock.now + 24 * HOUR
+    await markGone(ana, id, tap)
+    expect(await ana.purchases()).toHaveLength(1)
+    await unmarkGone(ana, id, tap, tap + MINUTE)
+    expect(await ana.purchases()).toEqual([])
+  })
+
+  it('unmarking it takes the purchase back too if it was added again meanwhile', async () => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche' })
+    const tap = clock.now
+    await ana.mark(id, tap)
+    clock.now += HOUR
+    // Pending again, with the same id.
+    expect(await ana.add({ name: 'Leche' })).toMatchObject({ id, boughtAt: null })
+    const { revision } = (await ana.list()).body
+    const res = await unmarkGone(ana, id, tap, tap + MINUTE)
+    expect(res.body).toMatchObject({ revision, changed: false, item: { id, boughtAt: null } })
+    expect(await ana.purchases()).toEqual([])
+  })
+
+  it('unmarking what was never bought does nothing', async () => {
+    const { ana, clock, id } = await removed()
+    const res = await unmarkGone(ana, id, clock.now, clock.now)
+    expect(res).toMatchObject({ status: 200, body: { item: null } })
+    expect(await ana.purchases()).toEqual([])
+  })
+
+  it('editing it corrects its purchase for 12 hours, and never its date', async () => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche', quantity: '2', section: 'dairy' })
+    const tap = clock.now
+    await ana.mark(id, tap)
+    await ana.remove(id)
+    const [purchase] = await ana.purchases()
+    const { revision } = (await ana.list()).body
+
+    clock.now += 24 * HOUR
+    const patch = { name: 'Leche de avena', quantity: '3', section: 'aisles' } as const
+    await editGone(ana, id, tap + 12 * HOUR, patch, tap)
+    expect(await ana.purchases()).toEqual([purchase])
+
+    const res = await editGone(ana, id, tap + 12 * HOUR - SECOND, patch, tap)
+    expect(res).toEqual({ status: 200, body: { revision, item: null, changed: false } })
+    expect(await ana.purchases()).toEqual([
+      { ...purchase, ...patch, nameKey: itemKey('Leche de avena') },
+    ])
+  })
+
+  it('editing it while pending does nothing, not even to what was bought before', async () => {
+    const { ana, clock } = await setup()
+    const { id } = await ana.add({ name: 'Leche', quantity: '1' })
+    await ana.mark(id, clock.now)
+    const before = await ana.purchases()
+    clock.now += MINUTE
+    await ana.add({ name: 'Leche' })
+    await ana.remove(id)
+    const res = await editGone(ana, id, clock.now, { quantity: '3' }, null)
+    expect(res).toMatchObject({ status: 200, body: { item: null } })
+    expect(await ana.purchases()).toEqual(before)
+  })
+
+  it('leaves alone the same name added again: it is another item', async () => {
+    const { ana, clock, id } = await removed()
+    const again = await ana.add({ name: 'Leche', quantity: '1' })
+    expect(again.id).not.toBe(id)
+    const before = (await ana.list()).body
+    clock.now += HOUR
+
+    await markGone(ana, id, clock.now)
+    expect(await ana.purchases()).toMatchObject([{ itemId: id, quantity: '2' }])
+    // Nor is its name taken for a change of the one that is gone.
+    const renamed = await editGone(ana, id, clock.now, { name: 'Leche' }, clock.now)
+    expect(renamed).toMatchObject({ status: 200, body: { item: null } })
+    await unmarkGone(ana, id, clock.now, clock.now)
+    expect(await ana.purchases()).toEqual([])
+    expect((await ana.list()).body).toEqual(before)
+  })
+
+  it('is a 404 without `item`, as in an older app, and keeps no purchase', async () => {
+    const { ana, clock, id } = await removed()
+    const body = { bought: true, at: iso(clock.now) }
+    const res = await ana.call<ApiErrorBody>('PATCH', `/items/${id}`, body)
+    expect(res).toMatchObject({ status: 404, body: { code: 'not_found' } })
+    expect(await ana.purchases()).toEqual([])
+  })
+
+  it('the id of another account is the same as one that does not exist', async () => {
+    const { ana, account, clock } = await setup()
+    const beto = await account(OTHER_EMAIL)
+    const { id } = await ana.add({ name: 'Leche', quantity: '1' })
+    const tap = clock.now
+    await ana.mark(id, tap)
+    const list = (await ana.list()).body
+    const purchases = await ana.purchases()
+    clock.now += HOUR
+
+    /** Everything Beto can say of an id: the answers, and the purchase it leaves. */
+    const tryAll = async (target: string) => {
+      const answers = [
+        await editGone(beto, target, tap, { quantity: '9' }, tap),
+        await unmarkGone(beto, target, tap, tap),
+        await markGone(beto, target, tap),
+      ]
+      const kept = await beto.purchases()
+      expect(kept).toMatchObject([{ itemId: target, quantity: '2' }])
+      answers.push(await unmarkGone(beto, target, tap, tap + MINUTE))
+      expect(await beto.purchases()).toEqual([])
+      return answers
+    }
+    expect(await tryAll(id)).toEqual(await tryAll(randomUUID()))
+    expect((await beto.list()).body).toEqual({ revision: 0, items: [] })
+    expect((await ana.list()).body).toEqual(list)
+    expect(await ana.purchases()).toEqual(purchases)
   })
 })
 
@@ -645,6 +983,14 @@ describe('the limit of purchases', () => {
     expect(then.size).toBe(MAX_PURCHASES_PER_LIST)
     expect(then.has('Pan')).toBe(true)
     expect(then.has(`Cosa ${MAX_PURCHASES_PER_LIST - 1}`)).toBe(false)
+
+    // And what was marked without signal and is no longer in the list.
+    const item = { name: 'Arroz', quantity: '', section: 'aisles', boughtAt: null } as const
+    await ana.update(randomUUID(), { bought: true, at: iso(clock.now), item })
+    const last = await names()
+    expect(last.size).toBe(MAX_PURCHASES_PER_LIST)
+    expect(last.has('Arroz')).toBe(true)
+    expect(last.has(`Cosa ${MAX_PURCHASES_PER_LIST - 2}`)).toBe(false)
     expect(await beto.purchases()).toHaveLength(1)
   }, 30_000)
 })

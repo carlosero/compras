@@ -17,9 +17,20 @@ const leche: Item = {
 
 const queue: Queued[] = [
   { seq: 1, op: { kind: 'add', at: T0, entries: [{ id: 'b', name: 'Pan', guess: 'aisles' }] } },
+  // As an older version of the app left it: without how the item was.
   { seq: 2, op: { kind: 'update', at: T0, id: 'a', patch: { bought: true } } },
   { seq: 3, op: { kind: 'remove', id: 'a' } },
   { seq: 4, op: { kind: 'clear', scope: 'bought' } },
+  {
+    seq: 5,
+    op: {
+      kind: 'update',
+      at: T0,
+      id: 'b',
+      patch: { bought: true },
+      item: { name: 'Pan', quantity: '', section: 'aisles', boughtAt: T0 },
+    },
+  },
 ]
 
 const products = [{ name: 'Leche', section: 'dairy' as const, timesAdded: 3, lastAddedAt: T0 }]

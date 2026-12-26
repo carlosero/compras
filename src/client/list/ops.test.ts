@@ -2,16 +2,26 @@ import { describe, expect, it } from 'vitest'
 import type { Item } from '../../shared/item'
 import type { Product } from '../../shared/products'
 import {
+  type Aliases,
   addInput,
+  answeredIds,
   applyOp,
+  applyOps,
   applyResponse,
+  applyShown,
   describeAdd,
   groupList,
   inStep,
   type ListOp,
+  NO_ALIASES,
   nameTaken,
+  reapply,
   rememberAdded,
   rememberCorrection,
+  type Shown,
+  updateOp,
+  waitingId,
+  withIds,
 } from './ops'
 
 const T0 = '2026-12-05T12:00:00.000Z'
@@ -139,6 +149,195 @@ describe('applyOp', () => {
   })
 })
 
+const update = (id: string, patch: Extract<ListOp, { kind: 'update' }>['patch']): ListOp => ({
+  kind: 'update',
+  at: T1,
+  id,
+  patch,
+})
+const remove = (id: string): ListOp => ({ kind: 'remove', id })
+const ids = (aliases: Aliases) => Object.fromEntries(aliases)
+
+describe('something added here that the list already had', () => {
+  // The phone added «Leche» as `phone`; Claude had added it as `claude`.
+  const claude = item('claude', 'Leche', { quantity: '1 galón' })
+  const added = add([{ id: 'phone', name: 'Leche', quantity: '' }])
+
+  it('takes what was done to it to the item the list had', () => {
+    const itemsAfter = (...ops: ListOp[]) => applyOps([claude], [added, ...ops]).items
+    expect(itemsAfter()).toEqual([claude])
+    expect(itemsAfter(update('phone', { bought: true }))).toEqual([
+      { ...claude, boughtAt: T1, updatedAt: T1 },
+    ])
+    expect(itemsAfter(update('phone', { name: 'Leche entera', quantity: '2' }))).toMatchObject([
+      { id: 'claude', name: 'Leche entera', quantity: '2' },
+    ])
+    expect(itemsAfter(remove('phone'))).toEqual([])
+    // «Deshacer»: the same item again, as the server will do.
+    const back = add([{ id: 'phone', name: 'Leche', boughtAt: T1, createdAt: T1 }])
+    expect(itemsAfter(update('phone', { bought: true }), remove('phone'), back)).toMatchObject([
+      { id: 'claude', name: 'Leche', boughtAt: T1 },
+    ])
+  })
+
+  it('knows each one in the same request, and a name said twice', () => {
+    const { items, aliases } = applyOps(
+      [claude],
+      [
+        add([
+          { id: 'pan', name: 'Pan' },
+          { id: 'phone', name: 'Leche' },
+          { id: 'cafe', name: 'Café' },
+          { id: 'cafe-2', name: 'cafés' },
+        ]),
+        update('cafe-2', { bought: true }),
+      ],
+    )
+    expect(items.map((i) => [i.id, i.boughtAt])).toEqual([
+      ['claude', null],
+      ['pan', null],
+      ['cafe', T1],
+    ])
+    expect(ids(aliases)).toEqual({ phone: 'claude', 'cafe-2': 'cafe' })
+  })
+
+  it('follows the item that takes its place after removing it', () => {
+    const { items, aliases } = applyOps(
+      [],
+      [
+        added,
+        add([{ id: 'again', name: 'Leche' }]),
+        remove('phone'),
+        add([{ id: 'other', name: 'Leche' }]),
+        // «Deshacer» of the first one: its name is there again.
+        added,
+        update('again', { bought: true }),
+      ],
+    )
+    expect(items).toMatchObject([{ id: 'other', boughtAt: T1 }])
+    expect(ids(aliases)).toEqual({ phone: 'other', again: 'other' })
+  })
+
+  it('goes with the ids of the answer, each entry with its result', () => {
+    const op = add([
+      { id: 'a', name: 'Pan' },
+      { id: 'phone', name: 'Leche' },
+      { id: 'b', name: 'Leches' },
+    ])
+    const pan = item('a', 'Pan')
+    const renamed = answeredIds(op, {
+      revision: 3,
+      results: [
+        { item: pan, outcome: 'added' },
+        { item: claude, outcome: 'unchanged' },
+        { item: claude, outcome: 'unchanged' },
+      ],
+    })
+    expect(ids(renamed)).toEqual({ phone: 'claude', b: 'claude' })
+    expect(answeredIds(remove('phone'), { revision: 3, changed: true })).toBe(NO_ALIASES)
+
+    const waiting = [
+      update('phone', { bought: true }),
+      update('a', { bought: true }),
+      remove('b'),
+      add([
+        { id: 'phone', name: 'Leche', boughtAt: T1, createdAt: T0 },
+        { id: 'c', name: 'Café', guess: 'aisles' },
+      ]),
+      { kind: 'clear', scope: 'bought' } as const,
+    ]
+    expect(waiting.map((change) => withIds(change, renamed))).toEqual([
+      update('claude', { bought: true }),
+      update('a', { bought: true }),
+      remove('claude'),
+      add([
+        { id: 'claude', name: 'Leche', boughtAt: T1, createdAt: T0 },
+        { id: 'c', name: 'Café', guess: 'aisles' },
+      ]),
+      { kind: 'clear', scope: 'bought' },
+    ])
+  })
+})
+
+describe('what is on screen when its id changes', () => {
+  const claude = item('claude', 'Leche')
+  const added = add([{ id: 'phone', name: 'Leche' }])
+  const nothing: Shown = { items: [], aliases: NO_ALIASES, moved: NO_ALIASES }
+  const before = { ...applyShown(nothing, added), ops: [added] }
+
+  it('remembers the id it had, with a newer copy or with the answer', () => {
+    expect(before.items.map((i) => i.id)).toEqual(['phone'])
+    const copy = reapply(before, [claude], [added])
+    expect(copy.items).toEqual([claude])
+    expect(ids(copy.moved)).toEqual({ phone: 'claude' })
+
+    const answer = reapply(before, [claude], [], new Map([['phone', 'claude']]))
+    expect(answer.items).toEqual([claude])
+    expect(ids(answer.moved)).toEqual({ phone: 'claude' })
+    // Nothing waits: only the screen has something to remember.
+    expect(answer.aliases.size).toBe(0)
+  })
+
+  it('goes back to its own when the other one is gone, or to the one that replaced it', () => {
+    const copy = { ...reapply(before, [claude], [added]), ops: [added] }
+    const own = reapply(copy, [], [added])
+    expect(own.items.map((i) => i.id)).toEqual(['phone'])
+    expect(ids(own.moved)).toEqual({ claude: 'phone' })
+
+    const replaced = reapply(copy, [item('other', 'Leche')], [added])
+    expect(ids(replaced.moved)).toEqual({ phone: 'other', claude: 'other' })
+  })
+
+  it('does not take for another what is still on screen by its own id', () => {
+    const copy = { ...reapply(before, [claude], [added]), ops: [added] }
+    // Renamed elsewhere: now they are two.
+    const renamed = { ...claude, name: 'Crema' }
+    const two = reapply(copy, [renamed], [added])
+    expect(two.items.map((i) => [i.id, i.name])).toEqual([
+      ['claude', 'Crema'],
+      ['phone', 'Leche'],
+    ])
+    expect(two.moved.size).toBe(0)
+    // Nor what comes back by the id it had.
+    const own = reapply(copy, [], [added])
+    expect(applyShown(own, add([{ id: 'claude', name: 'Crema' }])).moved.size).toBe(0)
+  })
+
+  it('makes its changes wait with the id it was added with, while that waits', () => {
+    const copy = { ...reapply(before, [claude, item('b', 'Pan')], [added]), ops: [added] }
+    expect(waitingId(copy, 'claude')).toBe('phone')
+    expect(waitingId(copy, 'phone')).toBe('phone')
+    expect(waitingId(copy, 'b')).toBe('b')
+    // Added twice: with the last one, the last to be answered.
+    const again = add([{ id: 'again', name: 'leches' }])
+    const twice = { ...applyShown(copy, again), ops: [added, again] }
+    expect(waitingId(twice, 'claude')).toBe('again')
+    // Answered: with the one it has.
+    const answer = { ...reapply(copy, [claude], [], new Map([['phone', 'claude']])), ops: [] }
+    expect(waitingId(answer, 'phone')).toBe('claude')
+  })
+})
+
+describe('updateOp', () => {
+  it('says how the change leaves the item', () => {
+    const milk = item('a', 'Leche', { quantity: '2', section: 'dairy' })
+    expect(updateOp(milk, { bought: true }, T1)).toEqual({
+      kind: 'update',
+      at: T1,
+      id: 'a',
+      patch: { bought: true },
+      item: { name: 'Leche', quantity: '2', section: 'dairy', boughtAt: T1 },
+    })
+    const bought = { ...milk, boughtAt: T0 }
+    // Back to pending: when it had been bought, the purchase to take back.
+    expect(updateOp(bought, { bought: false }, T1).item?.boughtAt).toBe(T0)
+    expect(updateOp(bought, { name: 'Leche entera', quantity: '' }, T1, 'b')).toMatchObject({
+      id: 'b',
+      item: { name: 'Leche entera', quantity: '', boughtAt: T0 },
+    })
+  })
+})
+
 describe('applyResponse', () => {
   it('takes the server items and revision', () => {
     const base = { revision: 4, items: [item('a', 'Leche')] }
@@ -148,8 +347,40 @@ describe('applyResponse', () => {
       results: [{ item: server, outcome: 'updated' }],
     })
     expect(next).toEqual({ revision: 5, items: [server] })
-    expect(applyResponse(next, { kind: 'remove', id: 'a' }, { revision: 6 })).toEqual({
+    expect(
+      applyResponse(next, { kind: 'remove', id: 'a' }, { revision: 6, changed: true }),
+    ).toEqual({
       revision: 6,
+      items: [],
+    })
+  })
+
+  it('takes away what someone else had removed', () => {
+    const base = { revision: 4, items: [item('a', 'Leche'), item('b', 'Pan')] }
+    const op = update('a', { bought: true })
+    expect(applyResponse(base, op, { revision: 5, item: null, changed: false }).items).toEqual([
+      item('b', 'Pan'),
+    ])
+  })
+
+  it('never has a name twice: the other item with it is gone', () => {
+    const base = { revision: 4, items: [item('a', 'Leche'), item('b', 'Pan')] }
+    const own = item('phone', 'Leches')
+    const op = add([{ id: 'phone', name: 'Leches' }])
+    const next = applyResponse(base, op, {
+      revision: 6,
+      results: [{ item: own, outcome: 'added' }],
+    })
+    expect(next.items).toEqual([item('b', 'Pan'), own])
+  })
+
+  it('keeps the revision while the copy lacks what changed elsewhere', () => {
+    const base = { revision: 4, items: [item('a', 'Leche')] }
+    // Two changes: this one, and one this device does not know.
+    expect(
+      applyResponse(base, { kind: 'remove', id: 'a' }, { revision: 6, changed: true }),
+    ).toEqual({
+      revision: 4,
       items: [],
     })
   })
@@ -200,8 +431,8 @@ describe('inStep', () => {
 
   it('expects one revision more for a change, and none for a change that did nothing', () => {
     const removeA: ListOp = { kind: 'remove', id: 'a' }
-    expect(inStep(base, removeA, { revision: 4 })).toBe(true)
-    expect(inStep(base, { kind: 'remove', id: 'zz' }, { revision: 3 })).toBe(true)
+    expect(inStep(base, removeA, { revision: 4, changed: true })).toBe(true)
+    expect(inStep(base, { kind: 'remove', id: 'zz' }, { revision: 3, changed: false })).toBe(true)
     const addLeche = add([{ id: 'x', name: 'Leche' }])
     expect(
       inStep(base, addLeche, {
@@ -213,10 +444,21 @@ describe('inStep', () => {
 
   it('notices when something else changed the list meanwhile', () => {
     // Our change did nothing, yet the revision moved: someone else was there.
-    expect(inStep(base, { kind: 'remove', id: 'zz' }, { revision: 4 })).toBe(false)
+    expect(inStep(base, { kind: 'remove', id: 'zz' }, { revision: 4, changed: false })).toBe(false)
     const same = { kind: 'update', at: T1, id: 'b', patch: { name: 'Pan' } } as const
-    expect(inStep(base, same, { revision: 4, item: item('b', 'Pan') })).toBe(false)
+    expect(inStep(base, same, { revision: 4, item: item('b', 'Pan'), changed: false })).toBe(false)
     expect(inStep(base, { kind: 'clear', scope: 'all' }, { revision: 5, removed: 2 })).toBe(false)
+    // It was gone: someone removed it, and this change did nothing to the list.
+    expect(inStep(base, same, { revision: 4, item: null, changed: false })).toBe(false)
+    expect(inStep(base, { ...same, id: 'zz' }, { revision: 3, item: null, changed: false })).toBe(
+      true,
+    )
+    // Someone did the same here and more elsewhere, all in one change: the
+    // copy lacks the rest, though the revision is the next one.
+    const mark = update('a', { bought: true })
+    const marked = item('a', 'Leche', { boughtAt: T1 })
+    expect(inStep(base, mark, { revision: 4, item: marked, changed: false })).toBe(false)
+    expect(inStep(base, { kind: 'remove', id: 'a' }, { revision: 4, changed: false })).toBe(false)
   })
 })
 

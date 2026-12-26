@@ -40,11 +40,19 @@ export interface AddItemsResponse {
 
 export interface UpdateItemResponse {
   revision: number
-  item: Item
+  /** Null: it is no longer in the list, and its purchase was kept (see `item` in the body). */
+  item: Item | null
+  /**
+   * Whether it changed the list. If the revision is another one than this
+   * explains, something else changed too, and the whole list is needed.
+   */
+  changed: boolean
 }
 
 export interface RemoveItemResponse {
   revision: number
+  /** As in UpdateItemResponse. */
+  changed: boolean
 }
 
 export type ClearScope = 'bought' | 'all'
@@ -118,6 +126,21 @@ export const updateItemBodySchema = z.object({
    * hours later. Optional because an older version of the app does not send it.
    */
   at: timestampSchema.optional(),
+  /**
+   * How the item looks on the device after the change. Someone else can have
+   * removed it meanwhile: with this, what was bought still goes to the history,
+   * without coming back to the list. Without it, a removed item is a 404.
+   * `boughtAt` when it goes back to pending is when it had been bought: that
+   * purchase is the one taken back, and no other.
+   */
+  item: z
+    .object({
+      name: nameSchema,
+      quantity: quantitySchema,
+      section: sectionSchema,
+      boughtAt: timestampSchema.nullable(),
+    })
+    .optional(),
 })
 
 export const clearListBodySchema = z.object({
@@ -130,8 +153,10 @@ export type AddItemInput = z.input<typeof addItemSchema>
 export type AddItemEntry = z.output<typeof addItemSchema>
 /** What the client sends to change an item (before cleaning). */
 export type UpdateItemBody = z.input<typeof updateItemBodySchema>
-/** Only what changes of the item; when it was done goes apart. */
-export type ItemPatch = Omit<z.output<typeof updateItemBodySchema>, 'at'>
+/** Only what changes of the item; when it was done and how it was left go apart. */
+export type ItemPatch = Omit<z.output<typeof updateItemBodySchema>, 'at' | 'item'>
+/** An item as the device had it after a change, in case it is no longer in the list. */
+export type SeenItem = NonNullable<z.output<typeof updateItemBodySchema>['item']>
 
 /**
  * Adding a name that is already in the list never repeats it: a bought item

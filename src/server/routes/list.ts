@@ -78,9 +78,9 @@ export function listRoutes(lists: Lists): Hono<AppEnv> {
     if (!isUuid(id)) return notFound(c)
     const body = await readBody(c, updateItemBodySchema)
     if (!body.ok) return body.response
-    // When it was done is not a change of the item: it goes apart.
-    const { at, ...patch } = body.data
-    const result = await lists.updateItem(sessionUser(c).listId, id, patch, at)
+    // When it was done and how it was left are not changes of the item: they go apart.
+    const { at, item, ...patch } = body.data
+    const result = await lists.updateItem(sessionUser(c).listId, id, patch, at, item)
     if (result === 'not_found') return notFound(c)
     if (result === 'name_taken') {
       return c.json<ApiErrorBody>(
@@ -95,7 +95,10 @@ export function listRoutes(lists: Lists): Hono<AppEnv> {
   app.delete('/items/:id', async (c) => {
     const { listId } = sessionUser(c)
     const id = c.req.param('id')
-    if (!isUuid(id)) return c.json<RemoveItemResponse>({ revision: await lists.revision(listId) })
+    if (!isUuid(id)) {
+      const revision = await lists.revision(listId)
+      return c.json<RemoveItemResponse>({ revision, changed: false })
+    }
     return c.json<RemoveItemResponse>(await lists.removeItem(listId, id))
   })
 

@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TIME_ZONE_HEADER } from '../shared/timezone'
-import { ApiError, historyApi, listApi, REQUEST_TIMEOUT_MS, send } from './api'
+import {
+  ApiError,
+  authApi,
+  historyApi,
+  listApi,
+  REQUEST_TIMEOUT_MS,
+  send,
+  setUnauthorizedHandler,
+} from './api'
 import { jsonResponse, mockApi } from './test/fetch'
 
 /** A fetch that never answers on its own, only when it is aborted. */
@@ -15,7 +23,44 @@ function hangingFetch() {
   )
 }
 
+/**
+ * A fetch whose answer starts to arrive and stops halfway through the body.
+ * As in the browser, aborting the request breaks the body too. `cut` breaks
+ * it as a lost connection does.
+ */
+function halfwayFetch(status = 200) {
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const signal = init?.signal
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        body = controller
+        controller.enqueue(new TextEncoder().encode('{"revision":'))
+        signal?.addEventListener('abort', () => controller.error(signal.reason))
+      },
+    })
+    return new Response(stream, { status, headers: { 'content-type': 'application/json' } })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return { cut: () => body?.error(new TypeError('network error')) }
+}
+
+/** The error a request ends with; undefined while it waits. */
+function watch(request: Promise<unknown>) {
+  const seen: { error: unknown } = { error: undefined }
+  request.then(
+    () => {
+      seen.error = 'It answered.'
+    },
+    (error: unknown) => {
+      seen.error = error
+    },
+  )
+  return seen
+}
+
 afterEach(() => {
+  setUnauthorizedHandler(null)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -52,6 +97,135 @@ describe('requests to the server', () => {
     await expect(
       send('GET', '/list', undefined, { signal: late.signal }),
     ).rejects.not.toBeInstanceOf(ApiError)
+  })
+})
+
+describe('an answer cut halfway', () => {
+  it.each([
+    ['the list', () => listApi.get(3)],
+    ['a change', () => listApi.update('a', { bought: true })],
+  ])('is no connection when the rest never comes: %s', async (_what, ask) => {
+    vi.useFakeTimers()
+    halfwayFetch()
+    const seen = watch(ask())
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1)
+    expect(seen.error).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(seen.error).toBeInstanceOf(ApiError)
+    expect(seen.error).toMatchObject({ status: 0, code: 'network' })
+  })
+
+  it('is no connection when the body breaks, without waiting for the limit', async () => {
+    vi.useFakeTimers()
+    const { cut } = halfwayFetch()
+    const seen = watch(listApi.update('a', { bought: true }))
+    await vi.advanceTimersByTimeAsync(10)
+    expect(seen.error).toBeUndefined()
+    cut()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.error).toBeInstanceOf(ApiError)
+    expect(seen.error).toMatchObject({ status: 0, code: 'network' })
+  })
+
+  it.each([200, 503])('ends with the error of the caller who stops it (%i)', async (status) => {
+    vi.useFakeTimers()
+    halfwayFetch(status)
+    const caller = new AbortController()
+    const seen = watch(historyApi.month('2026-11', { signal: caller.signal }))
+    await vi.advanceTimersByTimeAsync(10)
+    expect(seen.error).toBeUndefined()
+    const reason = new DOMException('Ya no.', 'AbortError')
+    caller.abort(reason)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.error).toBe(reason)
+  })
+
+  it('keeps the status of an error, whether its body stops or breaks', async () => {
+    vi.useFakeTimers()
+    halfwayFetch(503)
+    const stopped = watch(listApi.get())
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    expect(stopped.error).toBeInstanceOf(ApiError)
+    expect(stopped.error).toMatchObject({ status: 503, code: 'server_error' })
+
+    const { cut } = halfwayFetch(404)
+    const broken = watch(listApi.update('a', { bought: true }))
+    await vi.advanceTimersByTimeAsync(10)
+    cut()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(broken.error).toBeInstanceOf(ApiError)
+    expect(broken.error).toMatchObject({ status: 404 })
+  })
+})
+
+describe('the body of an answer', () => {
+  const page = (status: number) =>
+    new Response('<!doctype html><title>Wi-Fi</title>', {
+      status,
+      headers: { 'content-type': 'text/html' },
+    })
+
+  it('that is not JSON is no connection: the portal of a Wi-Fi answered', async () => {
+    mockApi({ 'PATCH /api/items/:id': () => page(200), 'GET /api/list': () => page(200) })
+    for (const result of [listApi.update('a', { bought: true }), listApi.get()]) {
+      const error = await result.catch((failure: unknown) => failure)
+      expect(error).toBeInstanceOf(ApiError)
+      expect(error).toMatchObject({ status: 0, code: 'network' })
+    }
+  })
+
+  it('that is not JSON keeps the status of an error, and a lost session is told', async () => {
+    const expired = vi.fn()
+    setUnauthorizedHandler(expired)
+    mockApi({ 'GET /api/list': () => page(502), 'PATCH /api/items/:id': () => page(401) })
+    await expect(listApi.get()).rejects.toMatchObject({ status: 502, code: 'server_error' })
+    expect(expired).not.toHaveBeenCalled()
+    await expect(listApi.update('a', { bought: true })).rejects.toMatchObject({ status: 401 })
+    expect(expired).toHaveBeenCalledOnce()
+  })
+
+  it('of an error says what happened', async () => {
+    mockApi({
+      'PATCH /api/items/:id': () => jsonResponse({ error: 'Ya no está.', code: 'not_found' }, 404),
+    })
+    await expect(listApi.update('a', { bought: true })).rejects.toMatchObject({
+      status: 404,
+      code: 'not_found',
+      message: 'Ya no está.',
+    })
+  })
+
+  it('is not expected in a 204 or a 304', async () => {
+    mockApi({
+      'POST /api/auth/logout': () => new Response(null, { status: 204 }),
+      'GET /api/list': () => new Response(null, { status: 304 }),
+    })
+    await expect(authApi.logout()).resolves.toBeUndefined()
+    await expect(listApi.get(3)).resolves.toBeNull()
+  })
+})
+
+describe('when a request ends', () => {
+  it.each([
+    ['well', () => jsonResponse({ times: 3 })],
+    ['with an error', () => jsonResponse({ error: 'No.', code: 'server_error' }, 500)],
+    ['with a body that is not JSON', () => new Response('<html>')],
+    [
+      'without a connection',
+      () => {
+        throw new TypeError('Failed to fetch')
+      },
+    ],
+  ])('%s, neither the limit nor the listener of the caller stays', async (_how, answer) => {
+    vi.useFakeTimers()
+    mockApi({ 'GET /api/purchases': answer })
+    const { signal } = new AbortController()
+    const added = vi.spyOn(signal, 'addEventListener')
+    const removed = vi.spyOn(signal, 'removeEventListener')
+    await historyApi.month(undefined, { signal }).catch(() => undefined)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(added).toHaveBeenCalledOnce()
+    expect(removed).toHaveBeenCalledWith('abort', added.mock.calls[0]?.[1])
   })
 })
 

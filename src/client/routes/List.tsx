@@ -7,7 +7,7 @@ import { AddForm } from '../list/AddForm'
 import { ItemRow, sectionColor } from '../list/ItemRow'
 import { ItemSheet, type SaveResult } from '../list/ItemSheet'
 import styles from '../list/List.module.css'
-import { type AddFeedback, groupList } from '../list/ops'
+import { type AddFeedback, currentId, groupList } from '../list/ops'
 import { ShortcutsHelp } from '../list/ShortcutsHelp'
 import { type Shortcut, useShortcuts } from '../list/shortcuts'
 import { useList } from '../list/store'
@@ -67,6 +67,7 @@ export function List() {
   const account = useSession((state) => state.user?.id ?? null)
   const status = useList((state) => state.status)
   const items = useList((state) => state.items)
+  const moved = useList((state) => state.moved)
   const products = useList((state) => state.products)
   const waiting = useList((state) => state.queue.length)
   const offline = useList((state) => state.offline)
@@ -84,14 +85,21 @@ export function List() {
   const listRef = useRef<HTMLDivElement>(null)
   const addRef = useRef<HTMLInputElement>(null)
   const boughtToggleRef = useRef<HTMLButtonElement>(null)
-  // The row to focus after the next render: the one that was toggled or
-  // removed leaves its place, and the keyboard must not lose its spot.
-  const focusAfter = useRef<string | null>(null)
+  // The row to focus after the next render (its checkbox, or its «⋯»): the one
+  // that was toggled or removed leaves its place, and the keyboard must not
+  // lose its spot.
+  const focusAfter = useRef<{ id: string; more?: boolean; preventScroll?: boolean } | null>(null)
   const flashTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const announcements = useRef(0)
   const boughtId = useId()
 
-  const editing = editingId ? (items.find((item) => item.id === editingId) ?? null) : null
+  // The ids kept here can be of items that have another one now (see `moved`).
+  const editingNow = editingId && currentId(moved, editingId)
+  const editing = editingNow ? (items.find((item) => item.id === editingNow) ?? null) : null
+  const flashing = useMemo(
+    () => new Set([...flashIds].map((id) => currentId(moved, id))),
+    [flashIds, moved],
+  )
 
   // The list of the account: at once from this device, then kept in step with the server.
   useEffect(() => {
@@ -106,15 +114,30 @@ export function List() {
     if (editingId && !editing) setEditingId(null)
   }, [editingId, editing])
 
+  // An item changes its id with the focus on its row: that row is another
+  // element after the next render, and the focus stays on it.
+  useEffect(() => {
+    return useList.subscribe((state) => {
+      const focused = document.activeElement
+      const id = focused?.closest<HTMLElement>('[data-item-id]')?.dataset.itemId
+      if (!id || !state.moved.has(id)) return
+      const more = !focused?.matches('[role="checkbox"]')
+      focusAfter.current = { id, more, preventScroll: true }
+    })
+  }, [])
+
   // After the dialogs have given the focus back (their effects run first).
   useEffect(() => {
     const target = focusAfter.current
     if (!target) return
     focusAfter.current = null
+    const id = currentId(moved, target.id)
     const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-item-id]') ?? []
-    const row = [...rows].find((element) => element.dataset.itemId === target)
-    const toggle = row?.querySelector<HTMLElement>('[role="checkbox"]')
-    ;(toggle ?? boughtToggleRef.current)?.focus()
+    const row = [...rows].find((element) => element.dataset.itemId === id)
+    const button = row?.querySelector<HTMLElement>(
+      target.more ? 'button:not([role])' : '[role="checkbox"]',
+    )
+    ;(button ?? boughtToggleRef.current)?.focus({ preventScroll: target.preventScroll })
   })
 
   const announce = useCallback((text: string) => {
@@ -152,7 +175,7 @@ export function List() {
       label: 'Deshacer',
       onAction: () => {
         // The toast and its button go away: the focus goes to what came back.
-        focusAfter.current = removed[0]?.id ?? null
+        focusAfter.current = removed[0] ? { id: removed[0].id } : null
         useList.getState().restore(removed)
         announce(restoredMessage(removed))
       },
@@ -174,7 +197,7 @@ export function List() {
 
   const handleToggle = useCallback(
     (item: Item, viaKeyboard: boolean) => {
-      if (viaKeyboard) focusAfter.current = neighborOf(item.id) ?? item.id
+      if (viaKeyboard) focusAfter.current = { id: neighborOf(item.id) ?? item.id }
       const now = useList.getState().toggle(item.id)
       if (now) announce(`${now.name}: ${now.boughtAt ? 'comprado' : 'pendiente'}`)
     },
@@ -197,13 +220,22 @@ export function List() {
 
   const handleDelete = useCallback(
     (item: Item) => {
-      focusAfter.current = neighborOf(item.id)
+      const neighbor = neighborOf(item.id)
+      focusAfter.current = neighbor ? { id: neighbor } : null
       setEditingId(null)
       const removed = useList.getState().remove(item.id)
       if (removed) showToast('Borrado', undo([removed]))
     },
     [neighborOf, undo],
   )
+
+  function closeSheet() {
+    // The «⋯» that opened it went away with the id its item had: to the one of its row now.
+    if (editing && editing.id !== editingId) {
+      focusAfter.current = { id: editing.id, more: true, preventScroll: true }
+    }
+    setEditingId(null)
+  }
 
   // The keyboard on a computer: see list/shortcuts.ts and «Atajos de teclado».
   useShortcuts((shortcut: Shortcut): boolean => {
@@ -345,7 +377,7 @@ export function List() {
                     <ItemRow
                       key={item.id}
                       item={item}
-                      flash={flashIds.has(item.id)}
+                      flash={flashing.has(item.id)}
                       onToggle={handleToggle}
                       onEdit={handleEdit}
                     />
@@ -382,7 +414,7 @@ export function List() {
                       <ItemRow
                         key={item.id}
                         item={item}
-                        flash={flashIds.has(item.id)}
+                        flash={flashing.has(item.id)}
                         onToggle={handleToggle}
                         onEdit={handleEdit}
                       />
@@ -399,12 +431,7 @@ export function List() {
         {announcement}
       </p>
 
-      <ItemSheet
-        item={editing}
-        onClose={() => setEditingId(null)}
-        onSave={handleSave}
-        onDelete={handleDelete}
-      />
+      <ItemSheet item={editing} onClose={closeSheet} onSave={handleSave} onDelete={handleDelete} />
 
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
 
