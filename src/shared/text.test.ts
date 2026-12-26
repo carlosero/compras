@@ -30,6 +30,25 @@ describe('parseEntry', () => {
     ['1 bag of rice', one('Rice', '1 bag')],
     ['500g de carne molida', one('Carne molida', '500 g')],
     ['2kg naranjas', one('Naranjas', '2 kg')],
+    // A half after the unit is part of the quantity
+    ['un kilo y medio de carne molida', one('Carne molida', '1 kilo y medio')],
+    ['2 kilos y medio de papas', one('Papas', '2 kilos y medio')],
+    ['una libra y media de queso', one('Queso', '1 libra y media')],
+    ['2kg y medio de papas', one('Papas', '2 kg y medio')],
+    // And only there
+    ['pan y medio', one('Pan y medio')],
+    ['2 panes y medio', one('Panes y medio', '2')],
+    ['kilo y medio de papas', one('Kilo y medio de papas')],
+    // Without a name, the text is not lost: like «un kilo»
+    ['un kilo y medio', one('Kilo y medio')],
+    // A whole number and a fraction
+    ['1 1/2 kg de arroz', one('Arroz', '1 1/2 kg')],
+    ['1 ½ kg de arroz', one('Arroz', '1 ½ kg')],
+    ['1 1/2kg de arroz', one('Arroz', '1 1/2 kg')],
+    ['1 1/2 aguacates', one('Aguacates', '1 1/2')],
+    ['1 1/2 kg', one('Kg', '1 1/2')],
+    // Not a quantity from the fraction on: read as before
+    ['1 1/2foo x3', one('1/2foo x3', '1')],
     // Numbers in words
     ['dos aguacates', one('Aguacates', '2')],
     ['doce huevos', one('Huevos', '12')],
@@ -47,6 +66,11 @@ describe('parseEntry', () => {
     ['half and half', one('Half and half')],
     ['7up', one('7up')],
     ['2 bolsas', one('Bolsas', '2')],
+    // Words that every object has are not numbers
+    ['constructor azul', one('Constructor azul')],
+    ['toString', one('ToString')],
+    ['__proto__ rojo', one('__proto__ rojo')],
+    ['valueOf 2', one('ValueOf 2')],
     // A multiplier
     ['tortillas x3', one('Tortillas', '3')],
     ['huevos x 12', one('Huevos', '12')],
@@ -90,6 +114,9 @@ describe('parseEntry', () => {
     expect(entry?.name).toHaveLength(79)
     const [x] = parseEntry(`pan x${'9'.repeat(40)}`)
     expect(x?.quantity).toHaveLength(30)
+    const [half] = parseEntry(`${'9'.repeat(20)} kilos y medio de pan`)
+    expect(half?.name).toBe('Pan')
+    expect(half?.quantity).toHaveLength(30)
   })
 })
 
@@ -99,6 +126,7 @@ describe('isOnlyQuantity', () => {
     '1,5 kg',
     '1/2 kg',
     '1 1/2 kg',
+    '1 ½ kg',
     '½ kilo',
     '500g',
     '2',

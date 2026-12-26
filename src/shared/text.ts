@@ -104,6 +104,8 @@ const SINGULAR_WORDS = new Set(['un', 'uno', 'una', 'a', 'an', 'one'])
 const HALF_WORDS = new Set(['medio', 'media', 'half'])
 
 const NUMBER = /^(?:\d+(?:[.,]\d+)?|\d+\/\d+|[½¼¾⅓⅔])$/
+/** The fraction of «1 1/2 kg» or «1 ½ kg», after the whole number. */
+const LEADING_FRACTION = /^(?:\d+\/\d+|[½¼¾⅓⅔])/
 const NUMBER_WITH_SUFFIX = /^(\d+(?:[.,]\d+)?|\d+\/\d+)(\p{L}+)$/u
 const TRAILING_TIMES = /^(.+?)\s+[x×]\s?(\d+)$/i
 
@@ -142,26 +144,54 @@ function nameAfter(words: string[]): string {
   return words.join(' ')
 }
 
+/** The number a word means, if any. Every object has a «constructor»: only own keys count. */
+function numberOf(word: string): string | undefined {
+  if (HALF_WORDS.has(word)) return '1/2'
+  return Object.hasOwn(NUMBER_WORDS, word) ? NUMBER_WORDS[word] : undefined
+}
+
+/**
+ * What follows a number with its unit: the name, and before it maybe the half
+ * of «un kilo y medio de carne», which is part of the quantity. Null when there
+ * is no name.
+ */
+function readAfterUnit(quantity: string, words: string[]): ParsedEntry | null {
+  const [and = '', half = ''] = words
+  const hasHalf = /^y$/i.test(and) && /^medi[oa]$/i.test(half)
+  const name = nameAfter(hasHalf ? words.slice(2) : words)
+  if (!name) return null
+  return { name, quantity: hasHalf ? `${quantity} ${and} ${half}` : quantity }
+}
+
 function readQuantity(text: string): ParsedEntry {
   const words = text.split(' ')
   const [first = '', second, ...rest] = words
   const lower = first.toLowerCase()
+
+  // «1 1/2 kg de arroz», «1 ½ aguacates»: the rest is read from its fraction
+  const fraction = /^\d+$/.test(first) ? second?.match(LEADING_FRACTION)?.[0] : undefined
+  if (fraction !== undefined) {
+    const { name, quantity } = readQuantity(words.slice(1).join(' '))
+    if (quantity.startsWith(fraction)) return { name, quantity: `${first} ${quantity}` }
+  }
 
   // «500g de carne», «2kg pollo», «2x huevos»
   const glued = first.match(NUMBER_WITH_SUFFIX)
   if (glued && second !== undefined) {
     const [, number = '', suffix = ''] = glued
     if (/^[x×]$/i.test(suffix)) return { name: nameAfter(words.slice(1)), quantity: number }
-    if (isUnit(suffix)) return { name: nameAfter(words.slice(1)), quantity: `${number} ${suffix}` }
+    if (isUnit(suffix)) {
+      const read = readAfterUnit(`${number} ${suffix}`, words.slice(1))
+      if (read) return read
+    }
   }
 
-  const number = NUMBER.test(first)
-    ? first
-    : (NUMBER_WORDS[lower] ?? (HALF_WORDS.has(lower) ? '1/2' : undefined))
+  const number = NUMBER.test(first) ? first : numberOf(lower)
   if (number !== undefined && second !== undefined) {
     // «1 galón de leche», «una docena de huevos», «media docena de huevos»
-    if (isUnit(second) && rest.length > 0) {
-      return { name: nameAfter(rest), quantity: `${number} ${second}` }
+    if (isUnit(second)) {
+      const read = readAfterUnit(`${number} ${second}`, rest)
+      if (read) return read
     }
     // «2 aguacates», «dos aguacates»; «una lechuga» is just one
     if (!HALF_WORDS.has(lower)) {
